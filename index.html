@@ -1499,6 +1499,7 @@ function toPlayer(a) {
     height: a.displayHeight || "",
     weight: a.displayWeight || "",
     year: (a.experience && a.experience.displayValue) || "",
+    yearNum: (a.experience && a.experience.years) || "",
     hometown: [birth.city, birth.state].filter(Boolean).join(", "),
     photo: imgSrc(a.headshot && a.headshot.href)
   };
@@ -3067,6 +3068,37 @@ var pv = {
   request: 0
 };
 
+function ordinal(n) {
+  n = parseInt(n, 10);
+  if (!n || n < 1) return "";
+  var v = n % 100, suffix = (v >= 11 && v <= 13) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+  return n + suffix + " year";
+}
+
+// Class and year shown in the pop-up. Fills gaps (e.g. players opened from a box score) from the athlete profile.
+var athleteBioCache = {};
+async function loadAthleteBio(sport, id) {
+  var key = sport + ":" + id;
+  if (athleteBioCache[key]) return athleteBioCache[key];
+  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + id);
+  var a = (json && json.athlete) || json || {};
+  var birth = a.birthPlace || {};
+  var bio = {
+    year: (a.experience && a.experience.displayValue) || "",
+    yearNum: (a.experience && a.experience.years) || "",
+    height: a.displayHeight || "",
+    weight: a.displayWeight || "",
+    hometown: [birth.city, birth.state].filter(Boolean).join(", ")
+  };
+  athleteBioCache[key] = bio;
+  return bio;
+}
+
+function bioGridHtml(info) {
+  return bioItem("Class", info.year) + bioItem("Year", ordinal(info.yearNum)) +
+    bioItem("Height", info.height) + bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown);
+}
+
 function bioItem(label, value) {
   if (!value) return "";
   return "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>";
@@ -3186,10 +3218,8 @@ async function openPlayer(info) {
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div><div>" +
     "<h3>" + esc(info.name) + "</h3>" +
     '<p class="muted">' + esc(sub) + '</p><p class="muted" id="player-schools" hidden></p></div></div>' +
-    '<dl class="bio-grid">' +
-    bioItem("Class", info.year) + bioItem("Height", info.height) +
-    bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown) +
-    "</dl>";
+    '<dl class="bio-grid" id="player-bio">' +
+    bioGridHtml(info) + "</dl>";
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
@@ -3199,6 +3229,15 @@ async function openPlayer(info) {
 
   var request = ++pv.request;
   var sport = state.sport;
+
+  if (!info.year || !info.yearNum) {
+    loadAthleteBio(sport, info.id).then(function (bio) {
+      if (pv.info !== info || $("player-modal").hidden) return;
+      ["year", "yearNum", "height", "weight", "hometown"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
+      var grid = $("player-bio");
+      if (grid) grid.innerHTML = bioGridHtml(info);
+    }).catch(function () {});
+  }
 
   var results = await Promise.allSettled([
     loadGamelog(sport, info.id),
@@ -3466,7 +3505,7 @@ function bindEvents() {
       id: p.id, name: p.name, jersey: p.jersey,
       positionName: p.positionName || p.position,
       teamName: tv.team ? tv.team.fullName : "",
-      year: p.year, height: p.height, weight: p.weight, hometown: p.hometown, photo: p.photo
+      year: p.year, yearNum: p.yearNum, height: p.height, weight: p.weight, hometown: p.hometown, photo: p.photo
     });
   });
 
