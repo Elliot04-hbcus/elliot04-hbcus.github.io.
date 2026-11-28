@@ -3095,8 +3095,7 @@ async function loadAthleteBio(sport, id) {
 }
 
 function bioGridHtml(info) {
-  return bioItem("Class", info.year) + bioItem("Year", ordinal(info.yearNum)) +
-    bioItem("Height", info.height) + bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown);
+  return bioItem("Class", info.year) + bioItem("Height", info.height) + bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown);
 }
 
 function bioItem(label, value) {
@@ -3230,7 +3229,7 @@ async function openPlayer(info) {
   var request = ++pv.request;
   var sport = state.sport;
 
-  if (!info.year || !info.yearNum) {
+  if (!info.year) {
     loadAthleteBio(sport, info.id).then(function (bio) {
       if (pv.info !== info || $("player-modal").hidden) return;
       ["year", "yearNum", "height", "weight", "hometown"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
