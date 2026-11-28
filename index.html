@@ -1760,6 +1760,110 @@ async function loadPlayerStats(sport, playerId) {
   return result;
 }
 
+// ----- Season-by-season history, with the school for each season -----
+var historyCache = {};
+
+function prettySlug(slug) {
+  return String(slug || "").split("-").filter(Boolean).map(function (w) {
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(" ");
+}
+
+// Finds the school's name from a team id (using any team list already loaded) or its address slug
+function schoolFor(teamId, slug) {
+  var id = String(teamId || "");
+  if (id) {
+    var sports = Object.keys(teamsCache);
+    for (var i = 0; i < sports.length; i++) {
+      var found = (teamsCache[sports[i]] || []).filter(function (t) { return String(t.id) === id; })[0];
+      if (found) return found.fullName || found.name;
+    }
+  }
+  return prettySlug(slug);
+}
+
+function parseHistory(json) {
+  var categories = [];
+  var schools = {};
+
+  ((json && json.categories) || []).forEach(function (cat) {
+    var rows = [];
+    (cat.statistics || []).forEach(function (entry) {
+      var year = entry.season && (entry.season.year || entry.season.displayName);
+      if (!year) return;
+      var school = schoolFor(entry.teamId, entry.teamSlug);
+      rows.push({ year: String(year), school: school, values: (entry.stats || []).map(String) });
+      if (school) {
+        var yr = parseInt(year, 10) || 0;
+        var rec = schools[school] || (schools[school] = { name: school, first: yr, last: yr });
+        rec.first = Math.min(rec.first, yr);
+        rec.last = Math.max(rec.last, yr);
+      }
+    });
+    if (rows.length === 0) return;
+    rows.sort(function (a, b) { return a.year.localeCompare(b.year); });
+    categories.push({
+      title: cat.displayName || cat.name || "Stats",
+      labels: cat.labels || cat.displayNames || [],
+      rows: rows,
+      totals: (cat.totals || []).map(String)
+    });
+  });
+
+  var list = Object.keys(schools).map(function (k) { return schools[k]; })
+    .sort(function (a, b) { return a.first - b.first; });
+  return { categories: categories, schools: list };
+}
+
+async function loadSeasonHistory(sport, playerId) {
+  var key = sport + "|" + playerId;
+  if (key in historyCache) return historyCache[key];
+  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + playerId + "/stats");
+  var data = parseHistory(json);
+  historyCache[key] = data;
+  return data;
+}
+
+function yearSpan(rec) {
+  return rec.first === rec.last || !rec.last ? String(rec.first || "") : rec.first + "\u2013" + String(rec.last).slice(-2);
+}
+
+// "Previous schools" line for the top of the player pop-up
+function previousSchoolsLine(history, currentTeam) {
+  if (!history || history.schools.length < 2) return "";
+  var cur = normalize(currentTeam);
+  var prev = history.schools.filter(function (r) {
+    var n = normalize(r.name);
+    return !(cur && (cur.indexOf(n) !== -1 || n.indexOf(cur) !== -1));
+  });
+  if (prev.length === 0) return "";
+  return "Previous schools: " + prev.map(function (r) { return r.name + (r.first ? " (" + yearSpan(r) + ")" : ""); }).join(" \u00B7 ");
+}
+
+function renderSeasonHistory(history) {
+  if (!history || history.categories.length === 0) return "";
+  var html = "<h3>Career by season</h3>";
+  if (history.schools.length > 0) {
+    html += '<p class="muted">Schools: ' + history.schools.map(function (r) {
+      return esc(r.name) + (r.first ? " (" + esc(yearSpan(r)) + ")" : "");
+    }).join(" \u00B7 ") + "</p>";
+  }
+  history.categories.forEach(function (cat) {
+    var labels = cat.labels;
+    var head = labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
+    var rows = cat.rows.map(function (r) {
+      var cells = labels.map(function (_, i) { return "<td>" + esc(r.values[i] === undefined ? "" : r.values[i]) + "</td>"; }).join("");
+      return "<tr><td>" + esc(r.year) + "</td><td>" + esc(r.school) + "</td>" + cells + "</tr>";
+    }).join("");
+    var total = cat.totals.length === labels.length
+      ? '<tr class="total-row"><th>Career</th><td></td>' + cat.totals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"
+      : "";
+    html += "<h4>" + esc(cat.title) + '</h4><div class="table-wrap"><table class="log-table"><thead><tr><th>Season</th><th>School</th>' +
+      head + "</tr></thead><tbody>" + rows + total + "</tbody></table></div>";
+  });
+  return html;
+}
+
 // Adds up a column of game stats. Percentages and averages show a dash.
 function calcTotals(labels, rows) {
   var count = labels.length;
@@ -3002,8 +3106,8 @@ function renderGameLog(log) {
 }
 
 // Season totals tab
-function renderSeasonTotals(log, overview) {
-  var html = "";
+function renderSeasonTotals(log, overview, history) {
+  var html = renderSeasonHistory(history);
 
   if (log && log.sections.length > 0) {
     if (log.season) html += '<p class="muted">Season: ' + esc(log.season) + "</p>";
@@ -3056,7 +3160,7 @@ async function openPlayer(info) {
   $("player-head").innerHTML =
     '<div class="player-head"><div class="player-number">' + esc(info.jersey || "-") + "</div><div>" +
     "<h3>" + esc(info.name) + "</h3>" +
-    '<p class="muted">' + esc(sub) + "</p></div></div>" +
+    '<p class="muted">' + esc(sub) + '</p><p class="muted" id="player-schools" hidden></p></div></div>' +
     '<dl class="bio-grid">' +
     bioItem("Class", info.year) + bioItem("Height", info.height) +
     bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown) +
@@ -3073,7 +3177,8 @@ async function openPlayer(info) {
 
   var results = await Promise.allSettled([
     loadGamelog(sport, info.id),
-    loadPlayerStats(sport, info.id)
+    loadPlayerStats(sport, info.id),
+    loadSeasonHistory(sport, info.id)
   ]);
 
   // Skip if the pop-up was closed or another player was opened
@@ -3092,7 +3197,14 @@ async function openPlayer(info) {
     $("player-games").innerHTML = renderGameLog(log);
   }
 
-  $("player-season").innerHTML = renderSeasonTotals(log, overview);
+  var history = results[2].status === "fulfilled" ? results[2].value : null;
+  if (results[2].status !== "fulfilled") console.warn("Season history failed:", results[2].reason);
+
+  $("player-season").innerHTML = renderSeasonTotals(log, overview, history);
+
+  var prevLine = previousSchoolsLine(history, info.teamName);
+  var schoolsEl = $("player-schools");
+  if (schoolsEl && prevLine) { schoolsEl.textContent = prevLine; schoolsEl.hidden = false; }
 }
 
 function closePlayer() {
