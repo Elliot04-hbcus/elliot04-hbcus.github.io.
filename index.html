@@ -1954,8 +1954,11 @@ function renderSeasonHistory(history) {
       var cells = labels.map(function (_, i) { return "<td>" + esc(r.values[i] === undefined ? "" : r.values[i]) + "</td>"; }).join("");
       return "<tr><td>" + esc(r.year) + "</td><td>" + esc(r.school) + "</td>" + cells + "</tr>";
     }).join("");
-    var total = cat.totals.length === labels.length
-      ? '<tr class="total-row"><th>Career</th><td></td>' + cat.totals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"
+    var careerTotals = cat.totals.length === labels.length
+      ? cat.totals
+      : calcTotals(labels, cat.rows.map(function (r) { return { stats: r.values }; }));
+    var total = careerTotals.length === labels.length
+      ? '<tr class="total-row"><th>Career</th><td></td>' + careerTotals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"
       : "";
     html += "<h4>" + esc(cat.title) + '</h4><div class="table-wrap"><table class="log-table"><thead><tr><th>Season</th><th>School</th>' +
       head + "</tr></thead><tbody>" + rows + total + "</tbody></table></div>";
@@ -3188,7 +3191,9 @@ async function loadAthleteBio(sport, id) {
     height: a.displayHeight || "",
     weight: a.displayWeight || "",
     positionName: (a.position && (a.position.displayName || a.position.abbreviation)) || "",
-    hometown: [birth.city, birth.state].filter(Boolean).join(", ")
+    hometown: [birth.city, birth.state].filter(Boolean).join(", "),
+    // true only when the feed clearly says the player is no longer active
+    former: a.active === false || /inactive|former|graduat|retire/i.test(String((a.status && (a.status.name || a.status.type)) || ""))
   };
   athleteBioCache[key] = bio;
   return bio;
@@ -3321,35 +3326,62 @@ var QUICK_STATS = [
   { test: /guard|center|forward|^g$|^f$|^c$/i, labels: ["PTS", "REB", "AST", "STL", "BLK"] }
 ];
 
-function quickTotals(log, positionName) {
-  if (!log || !log.sections) return "";
+function quickPicks(labels, totals, pref) {
+  var picks = [];
+  function good(i) { return totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-" && totals[i] !== "\u2013"; }
+  if (pref) {
+    pref.forEach(function (want) {
+      var i = labels.indexOf(want);
+      if (i !== -1 && good(i)) picks.push([labels[i], totals[i]]);
+    });
+  } else {
+    labels.forEach(function (l, i) {
+      if (picks.length < 5 && good(i) && !/%/.test(l)) picks.push([l, totals[i]]);
+    });
+  }
+  return picks;
+}
+
+// Does this player have any games listed for the current season?
+function hasSeasonGames(log) {
+  return !!(log && log.sections && log.sections.some(function (section) {
+    return section.groups.some(function (group) { return group.rows && group.rows.length > 0; });
+  }));
+}
+
+function quickTotals(log, positionName, history, former) {
   var pref = null;
   QUICK_STATS.some(function (q) { if (q.test.test(positionName || "")) { pref = q.labels; return true; } return false; });
 
   var best = null;
-  log.sections.forEach(function (section) {
-    section.groups.forEach(function (group) {
-      var labels = columnLabels(group.labels, group.rows);
-      var useSource = group.totals && group.totals.length === labels.length;
-      var totals = useSource ? group.totals : calcTotals(labels, group.rows);
-      var picks = [];
-      if (pref) {
-        pref.forEach(function (want) {
-          var i = labels.indexOf(want);
-          if (i !== -1 && totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-") picks.push([labels[i], totals[i]]);
-        });
-      }
-      if (!pref) {
-        labels.forEach(function (l, i) {
-          if (picks.length < 5 && totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-" && !/%/.test(l)) picks.push([l, totals[i]]);
-        });
-      }
+  var title = "";
+  if (hasSeasonGames(log)) {
+    log.sections.forEach(function (section) {
+      section.groups.forEach(function (group) {
+        var labels = columnLabels(group.labels, group.rows);
+        var useSource = group.totals && group.totals.length === labels.length;
+        var totals = useSource ? group.totals : calcTotals(labels, group.rows);
+        var picks = quickPicks(labels, totals, pref);
+        if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
+      });
+    });
+    title = log.season ? log.season.replace(/\s*regular season/i, "") + " season totals" : "Season totals";
+  }
+
+  // Only for players the feed says are no longer in college football
+  if (!best && former && history && history.categories) {
+    history.categories.forEach(function (cat) {
+      var totals = cat.totals && cat.totals.length === cat.labels.length
+        ? cat.totals
+        : calcTotals(cat.labels, cat.rows.map(function (r) { return { stats: r.values }; }));
+      var picks = quickPicks(cat.labels, totals, pref);
       if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
     });
-  });
+    title = "Career totals";
+  }
+
   if (!best) return "";
-  var label = log.season ? log.season + " season totals" : "Season totals";
-  return '<p class="quick-label">' + esc(label) + "</p><dl>" +
+  return '<p class="quick-label">' + esc(title) + "</p><dl>" +
     best.map(function (p) { return "<div><dt>" + esc(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>"; }).join("") + "</dl>";
 }
 
@@ -3379,7 +3411,7 @@ function splitLog(log, part) {
       if (cut <= 0) { if (part === "pass") groups.push(group); return; }
       var from = part === "pass" ? 0 : cut;
       var to = part === "pass" ? cut : labels.length;
-      var next = {
+      groups.push({
         title: group.title,
         labels: labels.slice(from, to),
         totals: group.totals && group.totals.length === labels.length ? group.totals.slice(from, to) : null,
@@ -3389,8 +3421,7 @@ function splitLog(log, part) {
           copyRow.stats = r.stats.slice(from, to);
           return copyRow;
         })
-      };
-      groups.push(next);
+      });
     });
     if (groups.length) copy.sections.push({ title: section.title, groups: groups });
   });
@@ -3448,9 +3479,10 @@ async function openPlayer(info) {
   var sport = state.sport;
 
   var bioDone = Promise.resolve();
-  if (!info.year || !info.positionName) {
+  if (!info.current || !info.year || !info.positionName) {
     bioDone = loadAthleteBio(sport, info.id).then(function (bio) {
       if (pv.info !== info || $("player-modal").hidden) return;
+      if (!info.current && bio.former) info.former = true;
       ["year", "yearNum", "height", "weight", "hometown", "positionName"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
       var grid = $("player-bio");
       if (grid) grid.innerHTML = bioLinesHtml(info);
@@ -3486,9 +3518,11 @@ async function openPlayer(info) {
 
   pv.log = log; pv.overview = overview; pv.history = history;
   renderPlayerBody();
+  // No games this season (graduated or no longer playing): open on the career stats
+  if (info.former && !hasSeasonGames(log) && history && history.categories.length > 0) setPlayerTab("season");
 
   var quickEl = $("player-quick");
-  var quick = quickTotals(log, info.positionName);
+  var quick = quickTotals(log, info.positionName, history, !!info.former);
   if (quickEl && quick) { quickEl.innerHTML = quick; quickEl.hidden = false; }
 
 }
@@ -3759,7 +3793,7 @@ function bindEvents() {
       id: p.id, name: p.name, jersey: p.jersey,
       positionName: p.positionName || p.position,
       teamName: tv.team ? tv.team.fullName : "",
-      year: p.year, yearNum: p.yearNum, height: p.height, weight: p.weight, hometown: p.hometown, photo: p.photo
+      current: true, year: p.year, yearNum: p.yearNum, height: p.height, weight: p.weight, hometown: p.hometown, photo: p.photo
     });
   });
 
