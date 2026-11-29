@@ -355,22 +355,11 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 }
 
 .player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
-.player-head .bio-grid { display: none; }
 .player-name-block { flex: 1 1 200px; min-width: 0; }
-.split-name { display: flex; flex-direction: column; line-height: 1.05; font-size: 1.6rem; text-transform: uppercase; margin: 0 0 0.35rem; }
-.split-name span { font-weight: 300; }
-.split-name b { font-weight: 800; }
-.player-details { flex: 0 1 auto; border-left: 1px solid var(--line, #8884); padding-left: 1.2rem; }
-.player-details dl { margin: 0; display: grid; gap: 0.5rem; }
-.player-details dl > div { display: grid; grid-template-columns: 6.2rem 1fr; gap: 0.6rem; align-items: baseline; }
-.player-details dt { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; }
-.player-details dd { margin: 0; font-weight: 700; }
-.quick-totals { flex: 0 1 auto; border: 1px solid var(--line, #8884); border-radius: 12px; overflow: hidden; text-align: center; min-width: 200px; }
-.quick-label { margin: 0; padding: 0.35rem 0.8rem; background: var(--accent, #c0392b); color: #fff; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
-.quick-totals dl { display: flex; justify-content: space-around; flex-wrap: wrap; gap: 0.4rem 1.1rem; margin: 0; padding: 0.55rem 0.8rem 0.65rem; }
+.quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
 .quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
-.quick-totals dd { font-weight: 800; font-size: 1.2rem; margin: 0; }
-@media (max-width: 640px) { .player-details { border-left: none; padding-left: 0; flex-basis: 100%; } .quick-totals { flex-basis: 100%; } }
+.quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
+.quick-label { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
 .player-number {
   position: relative; flex: none; overflow: hidden;
   display: flex; align-items: center; justify-content: center; width: 56px; height: 56px;
@@ -3118,22 +3107,13 @@ async function loadAthleteBio(sport, id) {
 }
 
 function bioLinesHtml(info) {
-  var htwt = [info.height, info.weight].filter(Boolean).join(", ");
-  function row(label, value) {
-    return value ? "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>" : "";
-  }
-  return "<dl>" + row("Class", info.year) + row("Ht/Wt", htwt) + row("Birthplace", info.hometown) + "</dl>";
+  var line = [info.year, info.height, info.weight].filter(Boolean).join(" \u00B7 ");
+  return (line ? '<p class="muted">' + esc(line) + "</p>" : "") +
+    (info.hometown ? '<p class="muted">' + esc(info.hometown) + "</p>" : "");
 }
 
 function subLine(info) {
-  return [info.teamName, info.jersey ? "#" + info.jersey : "", info.positionName].filter(Boolean).join(" \u00B7 ");
-}
-
-function nameHtml(name) {
-  var parts = String(name || "").trim().split(/\s+/);
-  if (parts.length < 2) return "<b>" + esc(name) + "</b>";
-  var last = parts.pop();
-  return "<span>" + esc(parts.join(" ")) + "</span><b>" + esc(last) + "</b>";
+  return [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
 }
 
 function bioGridHtml(info) {
@@ -3277,7 +3257,7 @@ function quickTotals(log, positionName) {
     });
   });
   if (!best) return "";
-  var label = log.season ? log.season.replace(/\s*regular season/i, "") + " season stats" : "Season stats";
+  var label = log.season ? log.season + " season totals" : "Season totals";
   return '<p class="quick-label">' + esc(label) + "</p><dl>" +
     best.map(function (p) { return "<div><dt>" + esc(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>"; }).join("") + "</dl>";
 }
@@ -3361,10 +3341,9 @@ async function openPlayer(info) {
     '<div class="player-head"><div class="player-number' + (photo ? " has-photo" : "") + '">' + esc(info.jersey || "-") +
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
-    '<div class="player-name-block"><h3 class="split-name">' + nameHtml(info.name) + "</h3>" +
-    '<p class="muted" id="player-sub">' + esc(subLine(info)) + "</p></div>" +
-    '<div class="player-details" id="player-bio">' + bioLinesHtml(info) + "</div>" +
-    '<div class="quick-totals" id="player-quick" hidden></div></div>';
+    '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
+    '<p class="muted" id="player-sub">' + esc(subLine(info)) + '</p><div id="player-bio">' + bioLinesHtml(info) + '</div><div class="quick-totals" id="player-quick" hidden></div>' +
+    '</div></div>';
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
