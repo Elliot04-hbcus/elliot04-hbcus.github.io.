@@ -3324,7 +3324,7 @@ function renderSeasonTotals(log, overview, history) {
 
 // Headline season totals under the name, chosen to match the player's position
 var QUICK_STATS = [
-  { test: /quarterback|^qb$/i, labels: ["CMP", "ATT", "YDS", "TD", "INT"] },
+  { test: /quarterback|^qb$/i, labels: ["YDS", "TD", "INT"] },
   { test: /running|fullback|^rb$|^fb$/i, labels: ["CAR", "YDS", "TD", "REC"] },
   { test: /receiver|tight end|^wr$|^te$/i, labels: ["REC", "YDS", "TD", "TGTS"] },
   { test: /kicker|punter|^pk$|^k$|^p$/i, labels: ["FGM", "FGA", "XPM", "LNG", "NO", "PUNTS", "AVG"] },
