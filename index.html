@@ -2287,6 +2287,7 @@ function setActiveIn(containerId, attribute, value) {
 
 async function openTeamList() {
   tv.team = null;
+  saveNav();
   $("team-panel").hidden = true;
   $("teams-list-panel").hidden = false;
   $("teams-sections").innerHTML = skeletonTeams();
@@ -2317,6 +2318,16 @@ async function openTeamList() {
   tv.teams = combined;
   tv.notes = notes;
   renderTeams();
+
+  if (tv.restore) {
+    var want = tv.restore;
+    tv.restore = null;
+    var match = combined.filter(function (t) { return teamKey(t) === want.key; })[0];
+    if (match) {
+      openTeam(match);
+      if (want.tab && want.tab !== "schedule") showDetailTab(want.tab);
+    }
+  }
 }
 
 function renderTeamCard(team) {
@@ -2377,10 +2388,12 @@ function openTeam(team) {
   window.scrollTo(0, 0);
 
   showDetailTab("schedule");
+  saveNav();
 }
 
 function showDetailTab(name) {
   tv.detailTab = name;
+  saveNav();
   setActiveIn("detail-tabs", "data-ttab", name);
   $("schedule-pane").hidden = name !== "schedule";
   $("roster-pane").hidden = name !== "roster";
@@ -3416,8 +3429,38 @@ function closePlayer() {
 
 
 /* ---------- 11. BUTTONS + TOUCH ---------- */
+// Remember where the person was, so a refresh brings them back to the same page
+var NAV_KEY = "hs-nav";
+
+function saveNav() {
+  try {
+    var onTeam = state.view === "teams" && tv.team;
+    sessionStorage.setItem(NAV_KEY, JSON.stringify({
+      view: state.view, sport: state.sport, conf: state.conf,
+      team: onTeam ? teamKey(tv.team) : "", tab: onTeam ? tv.detailTab : ""
+    }));
+  } catch (e) {}
+}
+
+function readNav() {
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(NAV_KEY) || "null");
+    if (saved && ["home", "scores", "teams", "standings"].indexOf(saved.view) !== -1) return saved;
+  } catch (e) {}
+  return null;
+}
+
+function restoreNav(saved) {
+  if (["football", "basketball", "wbb"].indexOf(saved.sport) !== -1) state.sport = saved.sport;
+  if (["ALL", "SWAC", "MEAC", "MINE"].indexOf(saved.conf) !== -1) state.conf = saved.conf;
+  document.querySelectorAll(".tab").forEach(function (b) { b.classList.toggle("active", b.dataset.sport === state.sport); });
+  document.querySelectorAll(".chip").forEach(function (b) { b.classList.toggle("active", b.dataset.conf === state.conf); });
+  if (saved.view === "teams" && saved.team) tv.restore = { key: saved.team, tab: saved.tab || "schedule" };
+}
+
 function showView(name) {
   state.view = name;
+  saveNav();
 
   document.querySelectorAll(".view-btn").forEach(function (b) {
     b.classList.toggle("active", b.dataset.view === name);
@@ -3517,6 +3560,7 @@ function bindEvents() {
       state.sport = button.dataset.sport;
       document.querySelectorAll(".tab").forEach(function (b) { b.classList.remove("active"); });
       button.classList.add("active");
+      saveNav();
 
       if (state.view === "teams") openTeamList();
       else if (state.view === "standings") openStandings(false);
@@ -3531,6 +3575,7 @@ function bindEvents() {
       state.conf = button.dataset.conf;
       document.querySelectorAll(".chip").forEach(function (b) { b.classList.remove("active"); });
       button.classList.add("active");
+      saveNav();
       renderScores();
     });
   });
@@ -3719,7 +3764,11 @@ document.addEventListener("visibilitychange", function () {
 if (location.hash === "#teams") showView("teams");
 else if (location.hash === "#standings") showView("standings");
 else if (location.hash === "#scores") showView("scores");
-else showView("home");
+else {
+  var savedNav = readNav();
+  if (savedNav) { restoreNav(savedNav); showView(savedNav.view); }
+  else showView("home");
+}
 </script>
 
 <script>
