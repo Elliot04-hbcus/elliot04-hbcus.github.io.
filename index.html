@@ -1224,6 +1224,13 @@ function imgSrc(href) {
   } catch (error) { return ""; }
 }
 
+// keep=1 asks the server to save a copy of a roster photo; old=1 asks for the saved copy
+// (the picture from a player's time in the conference) when there is one.
+function flagImg(src, flag) {
+  if (!src) return src;
+  return src + (src.indexOf("?") === -1 ? "?" : "&") + flag + "=1";
+}
+
 function logoOf(team) {
   var list = (team && team.logos) || [];
   var pick = list.filter(function (l) { return l && l.href && (l.rel || []).indexOf("default") !== -1; })[0] || list[0];
@@ -1577,7 +1584,7 @@ function toPlayer(a) {
     year: (a.experience && a.experience.displayValue) || "",
     yearNum: (a.experience && a.experience.years) || "",
     hometown: [birth.city, birth.state].filter(Boolean).join(", "),
-    photo: imgSrc(a.headshot && a.headshot.href)
+    photo: flagImg(imgSrc(a.headshot && a.headshot.href), "keep")
   };
 }
 
@@ -3478,6 +3485,8 @@ async function openPlayer(info) {
   var sub = [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
 
   var photo = info.photo || headshotFor(state.sport, info.id);
+  // Players not on a current roster (for example, transfers): prefer the picture saved from their conference days
+  if (!info.current) photo = flagImg(String(photo || "").replace(/[?&]keep=1/, ""), "old");
   $("player-head").innerHTML =
     '<div class="player-head"><div class="player-number' + (photo ? " has-photo" : "") + '">' + esc(info.jersey || "-") +
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
