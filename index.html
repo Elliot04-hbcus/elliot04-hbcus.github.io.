@@ -3349,13 +3349,41 @@ function hasSeasonGames(log) {
   }));
 }
 
+function logSeasonYear(log) {
+  if (!log) return 0;
+  var text = [log.season].concat((log.sections || []).map(function (sec) { return sec.title; })).join(" ");
+  var m = text.match(/(20\d\d)/);
+  return m ? Number(m[1]) : 0;
+}
+
+// A player who isn't on a current roster is "former" when the feed says so,
+// or when the latest season with games is before the current season.
+function isFormerPlayer(info, log) {
+  if (!info || info.current) return false;
+  if (info.former) return true;
+  var year = logSeasonYear(log);
+  return !!(year && year < guessCurrentSeason(state.sport));
+}
+
 function quickTotals(log, positionName, history, former) {
   var pref = null;
   QUICK_STATS.some(function (q) { if (q.test.test(positionName || "")) { pref = q.labels; return true; } return false; });
 
   var best = null;
   var title = "";
-  if (hasSeasonGames(log)) {
+
+  if (former && history && history.categories) {
+    history.categories.forEach(function (cat) {
+      var totals = cat.totals && cat.totals.length === cat.labels.length
+        ? cat.totals
+        : calcTotals(cat.labels, cat.rows.map(function (r) { return { stats: r.values }; }));
+      var picks = quickPicks(cat.labels, totals, pref);
+      if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
+    });
+    title = "Career totals";
+  }
+
+  if (!best && hasSeasonGames(log)) {
     log.sections.forEach(function (section) {
       section.groups.forEach(function (group) {
         var labels = columnLabels(group.labels, group.rows);
@@ -3365,19 +3393,8 @@ function quickTotals(log, positionName, history, former) {
         if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
       });
     });
-    title = log.season ? log.season.replace(/\s*regular season/i, "") + " season totals" : "Season totals";
-  }
-
-  // Only for players the feed says are no longer in college football
-  if (!best && former && history && history.categories) {
-    history.categories.forEach(function (cat) {
-      var totals = cat.totals && cat.totals.length === cat.labels.length
-        ? cat.totals
-        : calcTotals(cat.labels, cat.rows.map(function (r) { return { stats: r.values }; }));
-      var picks = quickPicks(cat.labels, totals, pref);
-      if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
-    });
-    title = "Career totals";
+    var yr = logSeasonYear(log);
+    title = yr ? yr + " season totals" : "Season totals";
   }
 
   if (!best) return "";
@@ -3519,10 +3536,11 @@ async function openPlayer(info) {
   pv.log = log; pv.overview = overview; pv.history = history;
   renderPlayerBody();
   // No games this season (graduated or no longer playing): open on the career stats
-  if (info.former && !hasSeasonGames(log) && history && history.categories.length > 0) setPlayerTab("season");
+  var former = isFormerPlayer(info, log);
+  if (former && history && history.categories.length > 0) setPlayerTab("season");
 
   var quickEl = $("player-quick");
-  var quick = quickTotals(log, info.positionName, history, !!info.former);
+  var quick = quickTotals(log, info.positionName, history, former);
   if (quickEl && quick) { quickEl.innerHTML = quick; quickEl.hidden = false; }
 
 }
