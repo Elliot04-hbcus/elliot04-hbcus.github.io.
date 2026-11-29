@@ -366,23 +366,24 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 .quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
 .quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
 .quick-label { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
+/* Player pop-up header: same layout on phones and desktop */
+.player-head { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0.15rem 1rem; align-items: center; margin-top: 0.4rem; }
+.player-head .player-number { grid-row: 1 / 3; }
+.player-name-block { display: contents; }
+.player-name-block h3 { grid-column: 2; align-self: end; margin: 0; font-size: 1.3rem; line-height: 1.15; }
+.player-name-block #player-sub { grid-column: 2; align-self: start; margin: 0; }
+.player-number.has-photo { width: 64px; height: 64px; }
+.quick-totals { grid-column: 1 / -1; margin-top: 0.7rem; padding: 0.6rem 0.8rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.quick-totals .quick-label { margin: 0 0 0.2rem; }
+.quick-totals dl { justify-content: space-between; gap: 0.4rem 0.6rem; margin: 0; }
+.quick-totals dd { font-size: 1.15rem; }
+.player-details { grid-column: 1 / -1; margin: 0.6rem 0 0; }
+.player-details dl { border-left: none; padding-left: 0; gap: 0.35rem; border-top: 1px solid var(--line); padding-top: 0.7rem; }
+.player-details dl > div { grid-template-columns: 6rem 1fr; }
+#player-split.subtabs { flex-wrap: nowrap; overflow: visible; gap: 0; margin: 0.2rem 0 0.9rem; padding: 3px; background: var(--chip); border: none; border-radius: 999px; }
+#player-split .subtab { flex: 1 1 0; min-height: 38px; padding: 0.4rem 0.6rem; text-align: center; border: none; border-radius: 999px; }
+#player-split .subtab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
 @media (max-width: 640px) {
-  .player-head { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0.15rem 1rem; align-items: center; margin-top: 0.4rem; }
-  .player-head .player-number { grid-row: 1 / 3; }
-  .player-name-block { display: contents; }
-  .player-name-block h3 { grid-column: 2; align-self: end; margin: 0; font-size: 1.3rem; line-height: 1.15; }
-  .player-name-block #player-sub { grid-column: 2; align-self: start; margin: 0; }
-  .player-number.has-photo { width: 64px; height: 64px; }
-  .quick-totals { grid-column: 1 / -1; margin-top: 0.7rem; padding: 0.6rem 0.8rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-  .quick-totals .quick-label { margin: 0 0 0.2rem; }
-  .quick-totals dl { justify-content: space-between; gap: 0.4rem 0.6rem; margin: 0; }
-  .quick-totals dd { font-size: 1.15rem; }
-  .player-details { grid-column: 1 / -1; margin: 0.6rem 0 0; }
-  .player-details dl { border-left: none; padding-left: 0; gap: 0.35rem; border-top: 1px solid var(--line); padding-top: 0.7rem; }
-  .player-details dl > div { grid-template-columns: 6rem 1fr; }
-  #player-split.subtabs { flex-wrap: nowrap; overflow: visible; gap: 0; margin: 0.2rem 0 0.9rem; padding: 3px; background: var(--chip); border: none; border-radius: 999px; }
-  #player-split .subtab { flex: 1 1 0; min-height: 38px; padding: 0.4rem 0.6rem; text-align: center; border: none; border-radius: 999px; }
-  #player-split .subtab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
   .log-table th, .log-table td { padding: 0.4rem 0.5rem; font-size: 0.8rem; }
 }
 .player-number {
