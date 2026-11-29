@@ -355,7 +355,7 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 }
 
 .player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
-.player-head .bio-grid { display: flex; flex-direction: column; gap: 0.45rem; margin: 0; }
+.player-head .bio-grid { display: flex; flex-direction: column; gap: 0.45rem; margin: 0 0 0 auto; text-align: right; }
 .player-name-block { flex: 1 1 200px; min-width: 0; }
 .quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
 .quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
@@ -3264,10 +3264,9 @@ async function openPlayer(info) {
     '<div class="player-head"><div class="player-number' + (photo ? " has-photo" : "") + '">' + esc(info.jersey || "-") +
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
-    '<dl class="bio-grid" id="player-bio">' + bioGridHtml(info) + "</dl>" +
     '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
     '<p class="muted">' + esc(sub) + '</p><div class="quick-totals" id="player-quick" hidden></div>' +
-    '<p class="muted" id="player-schools" hidden></p></div></div>';
+    '</div><dl class="bio-grid" id="player-bio">' + bioGridHtml(info) + "</dl></div>";
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
@@ -3318,9 +3317,6 @@ async function openPlayer(info) {
   var quick = quickTotals(log, info.positionName);
   if (quickEl && quick) { quickEl.innerHTML = quick; quickEl.hidden = false; }
 
-  var prevLine = previousSchoolsLine(history, info.teamName);
-  var schoolsEl = $("player-schools");
-  if (schoolsEl && prevLine) { schoolsEl.textContent = prevLine; schoolsEl.hidden = false; }
 }
 
 function closePlayer() {
