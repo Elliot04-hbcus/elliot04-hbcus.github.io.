@@ -304,6 +304,8 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 .result { display: inline-block; min-width: 1.4rem; margin-right: 0.3rem; font-weight: 800; }
 .result.win { color: var(--win); }
 .result.loss, .result.live { color: var(--live); }
+.season-picker { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0.6rem; color: var(--muted); font-size: 0.8rem; font-weight: 700; text-transform: uppercase; }
+.season-picker select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 0.95rem; font-weight: 600; text-transform: none; color: var(--text); background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%234a6fd8' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 0.9rem center; border: 1px solid var(--line); border-radius: 999px; padding: 0.45rem 2.4rem 0.45rem 1.1rem; min-height: 40px; cursor: pointer; }
 .schedule-table tr.next-game td { background: var(--next); font-weight: 700; }
 .schedule-table tr.clickable { cursor: pointer; }
 .schedule-table tr.clickable:hover td { background: var(--hover); }
@@ -653,6 +655,7 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
     </div>
 
     <div id="schedule-pane">
+      <label class="season-picker">Season <select id="season-select" aria-label="Choose a season"></select></label>
       <p id="team-schedule-status" class="status-line"></p>
       <p class="hint">Tap a game for its box score.</p>
       <div class="table-wrap">
@@ -1376,12 +1379,12 @@ function sameTeam(liveTeam, builtIn) {
 
 // A team's raw schedule data. Remembered for 2 minutes and shared, so the
 // Teams page, the Standings page and the team lookup never repeat a request.
-async function fetchScheduleJson(sport, teamId, force) {
-  var key = sport + "|" + teamId;
+async function fetchScheduleJson(sport, teamId, force, season) {
+  var key = sport + "|" + teamId + (season ? "|" + season : "");
   var hit = rawScheduleCache[key];
   if (!force && hit && Date.now() - hit.time < 120000) return hit.promise;
 
-  var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule");
+  var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule" + (season ? "?season=" + encodeURIComponent(season) : ""));
   rawScheduleCache[key] = { time: Date.now(), promise: promise };
   promise.catch(function () {
     if (rawScheduleCache[key] && rawScheduleCache[key].promise === promise) delete rawScheduleCache[key];
@@ -1515,12 +1518,39 @@ function toScheduleGame(event, teamId) {
   };
 }
 
-async function loadSchedule(sport, teamId, force) {
-  var json = await fetchScheduleJson(sport, teamId, force);
-  return (json.events || [])
+async function loadSchedule(sport, teamId, force, season) {
+  var json = await fetchScheduleJson(sport, teamId, force, season);
+  var games = (json.events || [])
     .map(function (event) { return toScheduleGame(event, teamId); })
     .filter(Boolean)
     .sort(function (a, b) { return a.startMs - b.startMs; });
+  var info = json.requestedSeason || json.season || {};
+  games.seasonYear = Number(info.year) || 0;
+  return games;
+}
+
+// The season the feed treats as "current" when no year is asked for
+function guessCurrentSeason(sport) {
+  var now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  if (sport === "football") return m >= 6 ? y : y - 1;
+  return m >= 6 ? y + 1 : y;
+}
+
+function seasonLabel(sport, year) {
+  if (sport === "football") return String(year);
+  return (year - 1) + "-" + String(year).slice(-2);
+}
+
+function renderSeasonPicker(games) {
+  var picker = $("season-select");
+  if (!picker) return;
+  if (!tv.currentSeason) tv.currentSeason = (games && games.seasonYear) || guessCurrentSeason(state.sport);
+  var chosen = tv.season || tv.currentSeason;
+  var html = "";
+  for (var y = tv.currentSeason; y >= tv.currentSeason - 12; y--) {
+    html += '<option value="' + y + '"' + (y === chosen ? " selected" : "") + ">" + esc(seasonLabel(state.sport, y)) + "</option>";
+  }
+  picker.innerHTML = html;
 }
 
 function toPlayer(a) {
@@ -2291,6 +2321,8 @@ var tv = {
   notes: [],                // what happened while loading teams
   team: null,
   schedule: null,
+  season: null,
+  currentSeason: 0,
   roster: null,
   teamsRequest: 0,
   scheduleRequest: 0,
@@ -2392,6 +2424,8 @@ function renderTeams() {
 function openTeam(team) {
   tv.team = team;
   tv.schedule = null;
+  tv.season = null;
+  tv.currentSeason = 0;
   tv.roster = null;
 
   $("teams-list-panel").hidden = true;
@@ -2436,8 +2470,9 @@ async function loadScheduleTab() {
     var ready = await resolveTeam(team);
     if (request !== tv.scheduleRequest || tv.team !== team) return;
 
-    var games = await loadSchedule(state.sport, ready.id, false);
+    var games = await loadSchedule(state.sport, ready.id, false, tv.season);
     if (request !== tv.scheduleRequest || tv.team !== team) return;
+    if (!tv.season && !tv.currentSeason) tv.currentSeason = games.seasonYear || guessCurrentSeason(state.sport);
     tv.schedule = games;
   } catch (error) {
     console.error(error);
@@ -2452,9 +2487,12 @@ async function loadScheduleTab() {
 
 function renderSchedule() {
   var games = tv.schedule;
+  renderSeasonPicker(games);
 
   if (!games || games.length === 0) {
-    $("team-schedule-status").textContent = "No schedule is available for this team yet.";
+    $("team-schedule-status").textContent = tv.season && tv.season !== tv.currentSeason
+      ? "No schedule is available for the " + seasonLabel(state.sport, tv.season) + " season."
+      : "No schedule is available for this team yet.";
     $("team-schedule-body").innerHTML = "";
     return;
   }
@@ -3739,6 +3777,12 @@ function bindEvents() {
   $("player-split").addEventListener("click", function (event) {
     var button = event.target.closest(".subtab");
     if (button) { pv.split = button.dataset.psplit; renderPlayerBody(); }
+  });
+  $("season-select").addEventListener("change", function (event) {
+    tv.season = Number(event.target.value) || null;
+    if (tv.season === tv.currentSeason) tv.season = null;
+    tv.schedule = null;
+    loadScheduleTab();
   });
   $("modal-close").addEventListener("click", closePlayer);
   $("player-modal").addEventListener("click", function (event) {
