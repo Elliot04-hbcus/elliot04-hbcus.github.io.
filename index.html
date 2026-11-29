@@ -1379,12 +1379,13 @@ function sameTeam(liveTeam, builtIn) {
 
 // A team's raw schedule data. Remembered for 2 minutes and shared, so the
 // Teams page, the Standings page and the team lookup never repeat a request.
-async function fetchScheduleJson(sport, teamId, force, season) {
-  var key = sport + "|" + teamId + (season ? "|" + season : "");
+async function fetchScheduleJson(sport, teamId, force, season, postseason) {
+  var key = sport + "|" + teamId + (season ? "|" + season : "") + (postseason ? "|post" : "");
   var hit = rawScheduleCache[key];
   if (!force && hit && Date.now() - hit.time < 120000) return hit.promise;
 
-  var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule" + (season ? "?season=" + encodeURIComponent(season) : ""));
+  var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule" +
+    (season || postseason ? "?" + [season ? "season=" + encodeURIComponent(season) : "", postseason ? "seasontype=3" : ""].filter(Boolean).join("&") : ""));
   rawScheduleCache[key] = { time: Date.now(), promise: promise };
   promise.catch(function () {
     if (rawScheduleCache[key] && rawScheduleCache[key].promise === promise) delete rawScheduleCache[key];
@@ -1520,7 +1521,17 @@ function toScheduleGame(event, teamId) {
 
 async function loadSchedule(sport, teamId, force, season) {
   var json = await fetchScheduleJson(sport, teamId, force, season);
-  var games = (json.events || [])
+  // The feed lists postseason games (bowls, playoffs, tournaments) separately, so ask for them too
+  var post = null;
+  try { post = await fetchScheduleJson(sport, teamId, force, season, true); } catch (e) { post = null; }
+  var seen = {};
+  var events = (json.events || []).concat((post && post.events) || []).filter(function (event) {
+    var id = String(event && event.id);
+    if (seen[id]) return false;
+    seen[id] = true;
+    return true;
+  });
+  var games = events
     .map(function (event) { return toScheduleGame(event, teamId); })
     .filter(Boolean)
     .sort(function (a, b) { return a.startMs - b.startMs; });
