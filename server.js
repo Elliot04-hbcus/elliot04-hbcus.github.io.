@@ -1687,14 +1687,48 @@ const IMG_OK = /^(i\/(teamlogos|headshots)\/[A-Za-z0-9_\/.\-]+\.(png|jpe?g|gif|w
 const imgCache = {};
 let imgCacheCount = 0;
 
+// Player photos seen on a SWAC/MEAC roster are kept on disk (photos/), so a player who later
+// transfers can still be shown with the picture from his time in the conference.
+const PHOTO_DIR = path.join(DATA_DIR, "photos");
+const PHOTO_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+function photoKey(rest) { return crypto.createHash("sha256").update(rest).digest("hex").slice(0, 40); }
+
+function archivePhoto(rest, type, body) {
+  try {
+    if (!/^i\/headshots\//.test(rest) || !PHOTO_EXT[type]) return;
+    fs.mkdirSync(PHOTO_DIR, { recursive: true });
+    const file = path.join(PHOTO_DIR, photoKey(rest) + "." + PHOTO_EXT[type]);
+    try { if (Date.now() - fs.statSync(file).mtimeMs < 86400000) return; } catch (e) {}
+    fs.writeFileSync(file, body);
+  } catch (error) {}
+}
+
+function archivedPhoto(rest) {
+  const key = photoKey(rest);
+  for (const type in PHOTO_EXT) {
+    try { return { type: type, body: fs.readFileSync(path.join(PHOTO_DIR, key + "." + PHOTO_EXT[type])) }; } catch (e) {}
+  }
+  return null;
+}
+
 async function sendImage(req, res) {
   if (req.method !== "GET") throw httpError(405, "Not allowed.");
-  const rest = req.url.slice("/api/img/".length);
+  let rest = req.url.slice("/api/img/".length);
+  // ?keep=1 saves a copy of a roster photo; ?old=1 prefers the saved copy
+  const keep = /[?&]keep=1(&|$)/.test(rest);
+  const old = /[?&]old=1(&|$)/.test(rest);
+  rest = rest.replace(/[?&](keep|old)=1/g, "").replace(/^([^?]*)&/, "$1?");
   if (rest.length > 300 || rest.indexOf("..") !== -1 || !IMG_OK.test(rest)) throw httpError(404, "Not found.");
   const cacheHeaders = { "Cache-Control": "public, max-age=86400" };
 
+  if (old) {
+    const saved = archivedPhoto(rest);
+    if (saved) { send(res, 200, saved.type, saved.body, cacheHeaders); return; }
+  }
+
   const hit = imgCache[rest];
   if (hit && Date.now() - hit.time < 86400000) {
+    if (keep) archivePhoto(rest, hit.type, hit.body);
     send(res, 200, hit.type, hit.body, cacheHeaders);
     return;
   }
@@ -1716,6 +1750,7 @@ async function sendImage(req, res) {
     for (const k in imgCache) delete imgCache[k];
     imgCacheCount = 0;
   }
+  if (keep) archivePhoto(rest, type, body);
   imgCache[rest] = { time: Date.now(), type: type, body: body };
   imgCacheCount++;
   send(res, 200, type, body, cacheHeaders);
