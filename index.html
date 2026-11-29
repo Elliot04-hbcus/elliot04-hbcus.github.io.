@@ -3351,7 +3351,7 @@ function splitLog(log, part) {
 function renderPlayerBody() {
   var log = pv.log;
   var split = pv.info && isQuarterback(pv.info) && canSplitLog(log);
-  $("player-split").hidden = !split;
+  $("player-split").hidden = !split || pv.tab !== "games";
   if (split) setActiveIn("player-split", "data-psplit", pv.split);
   var shown = split ? splitLog(log, pv.split) : log;
 
@@ -3360,7 +3360,7 @@ function renderPlayerBody() {
   } else {
     $("player-games").innerHTML = renderGameLog(shown);
   }
-  $("player-season").innerHTML = renderSeasonTotals(shown, pv.overview, pv.history);
+  $("player-season").innerHTML = renderSeasonTotals(log, pv.overview, pv.history);
 }
 
 function setPlayerTab(name) {
@@ -3368,6 +3368,8 @@ function setPlayerTab(name) {
   setActiveIn("player-tabs", "data-ptab", name);
   $("player-games").hidden = name !== "games";
   $("player-season").hidden = name !== "season";
+  if (name !== "games") $("player-split").hidden = true;
+  else if (pv.log && pv.info && isQuarterback(pv.info) && canSplitLog(pv.log)) $("player-split").hidden = false;
 }
 
 async function openPlayer(info) {
