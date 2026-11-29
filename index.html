@@ -356,6 +356,12 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 
 .player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
 .player-name-block { flex: 0 1 auto; min-width: 0; }
+.player-details { flex: 0 1 auto; margin-left: 1rem; }
+.player-details dl { margin: 0; display: grid; gap: 0.55rem; border-left: 2px solid var(--line); padding-left: 1.3rem; }
+.player-details dl > div { display: grid; grid-template-columns: 6.2rem 1fr; gap: 0.6rem; align-items: baseline; }
+.player-details dt { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
+.player-details dd { margin: 0; font-weight: 700; }
+@media (max-width: 640px) { .player-details { flex-basis: 100%; margin-left: 0; } }
 .quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
 .quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
 .quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
@@ -3107,9 +3113,12 @@ async function loadAthleteBio(sport, id) {
 }
 
 function bioLinesHtml(info) {
-  var line = [info.year, info.height, info.weight].filter(Boolean).join(" \u00B7 ");
-  return (line ? '<p class="muted">' + esc(line) + "</p>" : "") +
-    (info.hometown ? '<p class="muted">' + esc(info.hometown) + "</p>" : "");
+  var htwt = [info.height, info.weight].filter(Boolean).join(", ");
+  function row(label, value) {
+    return value ? "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>" : "";
+  }
+  var rows = row("Class", info.year) + row("Ht/Wt", htwt) + row("Birthplace", info.hometown);
+  return rows ? "<dl>" + rows + "</dl>" : "";
 }
 
 function subLine(info) {
@@ -3342,8 +3351,8 @@ async function openPlayer(info) {
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
     '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
-    '<p class="muted" id="player-sub">' + esc(subLine(info)) + '</p><div id="player-bio">' + bioLinesHtml(info) + '</div><div class="quick-totals" id="player-quick" hidden></div>' +
-    '</div></div>';
+    '<p class="muted" id="player-sub">' + esc(subLine(info)) + '</p><div class="quick-totals" id="player-quick" hidden></div>' +
+    '</div><div class="player-details" id="player-bio">' + bioLinesHtml(info) + '</div></div>';
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
