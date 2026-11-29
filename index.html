@@ -354,7 +354,13 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
   font-size: 1.8rem; line-height: 1; color: var(--text);
 }
 
-.player-head { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
+.player-head .bio-grid { display: flex; flex-direction: column; gap: 0.45rem; margin: 0; }
+.player-name-block { flex: 1 1 200px; min-width: 0; }
+.quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
+.quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
+.quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
+.quick-label { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
 .player-number {
   position: relative; flex: none; overflow: hidden;
   display: flex; align-items: center; justify-content: center; width: 56px; height: 56px;
@@ -3197,6 +3203,49 @@ function renderSeasonTotals(log, overview, history) {
   return html || '<p class="muted">Season totals are not available for this player yet.</p>';
 }
 
+// Headline season totals under the name, chosen to match the player's position
+var QUICK_STATS = [
+  { test: /quarterback|^qb$/i, labels: ["CMP", "ATT", "YDS", "TD", "INT"] },
+  { test: /running|fullback|^rb$|^fb$/i, labels: ["CAR", "YDS", "TD", "REC"] },
+  { test: /receiver|tight end|^wr$|^te$/i, labels: ["REC", "YDS", "TD", "TGTS"] },
+  { test: /kicker|punter|^pk$|^k$|^p$/i, labels: ["FGM", "FGA", "XPM", "LNG", "NO", "PUNTS", "AVG"] },
+  { test: /linebacker|lineman|end|tackle|safety|back|^lb$|^dl$|^de$|^dt$|^db$|^cb$|^s$/i,
+    labels: ["TOT", "SOLO", "TFL", "SACK", "SACKS", "INT", "PD"] },
+  { test: /guard|center|forward|^g$|^f$|^c$/i, labels: ["PTS", "REB", "AST", "STL", "BLK"] }
+];
+
+function quickTotals(log, positionName) {
+  if (!log || !log.sections) return "";
+  var pref = null;
+  QUICK_STATS.some(function (q) { if (q.test.test(positionName || "")) { pref = q.labels; return true; } return false; });
+
+  var best = null;
+  log.sections.forEach(function (section) {
+    section.groups.forEach(function (group) {
+      var labels = columnLabels(group.labels, group.rows);
+      var useSource = group.totals && group.totals.length === labels.length;
+      var totals = useSource ? group.totals : calcTotals(labels, group.rows);
+      var picks = [];
+      if (pref) {
+        pref.forEach(function (want) {
+          var i = labels.indexOf(want);
+          if (i !== -1 && totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-") picks.push([labels[i], totals[i]]);
+        });
+      }
+      if (!pref) {
+        labels.forEach(function (l, i) {
+          if (picks.length < 5 && totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-" && !/%/.test(l)) picks.push([l, totals[i]]);
+        });
+      }
+      if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
+    });
+  });
+  if (!best) return "";
+  var label = log.season ? log.season + " season totals" : "Season totals";
+  return '<p class="quick-label">' + esc(label) + "</p><dl>" +
+    best.map(function (p) { return "<div><dt>" + esc(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>"; }).join("") + "</dl>";
+}
+
 function setPlayerTab(name) {
   pv.tab = name;
   setActiveIn("player-tabs", "data-ptab", name);
@@ -3214,11 +3263,11 @@ async function openPlayer(info) {
   $("player-head").innerHTML =
     '<div class="player-head"><div class="player-number' + (photo ? " has-photo" : "") + '">' + esc(info.jersey || "-") +
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
-      '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div><div>" +
-    "<h3>" + esc(info.name) + "</h3>" +
-    '<p class="muted">' + esc(sub) + '</p><p class="muted" id="player-schools" hidden></p></div></div>' +
-    '<dl class="bio-grid" id="player-bio">' +
-    bioGridHtml(info) + "</dl>";
+      '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
+    '<dl class="bio-grid" id="player-bio">' + bioGridHtml(info) + "</dl>" +
+    '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
+    '<p class="muted">' + esc(sub) + '</p><div class="quick-totals" id="player-quick" hidden></div>' +
+    '<p class="muted" id="player-schools" hidden></p></div></div>';
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
@@ -3264,6 +3313,10 @@ async function openPlayer(info) {
   if (results[2].status !== "fulfilled") console.warn("Season history failed:", results[2].reason);
 
   $("player-season").innerHTML = renderSeasonTotals(log, overview, history);
+
+  var quickEl = $("player-quick");
+  var quick = quickTotals(log, info.positionName);
+  if (quickEl && quick) { quickEl.innerHTML = quick; quickEl.hidden = false; }
 
   var prevLine = previousSchoolsLine(history, info.teamName);
   var schoolsEl = $("player-schools");
