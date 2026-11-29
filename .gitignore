@@ -4,3 +4,4 @@ recruit-data.json
 *.tmp
 node_modules
 .env
+photos/
