@@ -3100,6 +3100,7 @@ async function loadAthleteBio(sport, id) {
     yearNum: (a.experience && a.experience.years) || "",
     height: a.displayHeight || "",
     weight: a.displayWeight || "",
+    positionName: (a.position && (a.position.displayName || a.position.abbreviation)) || "",
     hometown: [birth.city, birth.state].filter(Boolean).join(", ")
   };
   athleteBioCache[key] = bio;
@@ -3338,7 +3339,7 @@ async function openPlayer(info) {
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
     '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
-    '<p class="muted">' + esc(sub) + '</p><div id="player-bio">' + bioLinesHtml(info) + '</div><div class="quick-totals" id="player-quick" hidden></div>' +
+    '<p class="muted" id="player-sub">' + esc(sub) + '</p><div id="player-bio">' + bioLinesHtml(info) + '</div><div class="quick-totals" id="player-quick" hidden></div>' +
     '</div></div>';
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
@@ -3350,12 +3351,15 @@ async function openPlayer(info) {
   var request = ++pv.request;
   var sport = state.sport;
 
-  if (!info.year) {
-    loadAthleteBio(sport, info.id).then(function (bio) {
+  var bioDone = Promise.resolve();
+  if (!info.year || !info.positionName) {
+    bioDone = loadAthleteBio(sport, info.id).then(function (bio) {
       if (pv.info !== info || $("player-modal").hidden) return;
-      ["year", "yearNum", "height", "weight", "hometown"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
+      ["year", "yearNum", "height", "weight", "hometown", "positionName"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
       var grid = $("player-bio");
       if (grid) grid.innerHTML = bioLinesHtml(info);
+      var subEl = $("player-sub");
+      if (subEl) subEl.textContent = [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
     }).catch(function () {});
   }
 
@@ -3364,6 +3368,8 @@ async function openPlayer(info) {
     loadPlayerStats(sport, info.id),
     loadSeasonHistory(sport, info.id)
   ]);
+
+  await bioDone;
 
   // Skip if the pop-up was closed or another player was opened
   if (request !== pv.request || $("player-modal").hidden) return;
