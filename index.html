@@ -3100,6 +3100,12 @@ async function loadAthleteBio(sport, id) {
   return bio;
 }
 
+function bioLinesHtml(info) {
+  var line = [info.year, info.height, info.weight].filter(Boolean).join(" \u00B7 ");
+  return (line ? '<p class="muted">' + esc(line) + "</p>" : "") +
+    (info.hometown ? '<p class="muted">' + esc(info.hometown) + "</p>" : "");
+}
+
 function bioGridHtml(info) {
   return bioItem("Class", info.year) + bioItem("Height", info.height) + bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown);
 }
@@ -3265,8 +3271,8 @@ async function openPlayer(info) {
     (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
       '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
     '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
-    '<p class="muted">' + esc(sub) + '</p><div class="quick-totals" id="player-quick" hidden></div>' +
-    '</div><dl class="bio-grid" id="player-bio">' + bioGridHtml(info) + "</dl></div>";
+    '<p class="muted">' + esc(sub) + '</p><div id="player-bio">' + bioLinesHtml(info) + '</div><div class="quick-totals" id="player-quick" hidden></div>' +
+    '</div></div>';
 
   $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
   $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
@@ -3282,7 +3288,7 @@ async function openPlayer(info) {
       if (pv.info !== info || $("player-modal").hidden) return;
       ["year", "yearNum", "height", "weight", "hometown"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
       var grid = $("player-bio");
-      if (grid) grid.innerHTML = bioGridHtml(info);
+      if (grid) grid.innerHTML = bioLinesHtml(info);
     }).catch(function () {});
   }
 
