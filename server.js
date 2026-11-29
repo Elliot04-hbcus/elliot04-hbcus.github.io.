@@ -3401,7 +3401,7 @@ function quickTotals(log, positionName, history, former) {
       var picks = quickPicks(cat.labels, totals, pref);
       if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
     });
-    title = "Career totals";
+    title = state.sport !== "football" ? "Career averages" : "Career totals";
   }
 
   if (!best && hasSeasonGames(log)) {
@@ -3416,6 +3416,30 @@ function quickTotals(log, positionName, history, former) {
     });
     var yr = logSeasonYear(log);
     title = yr ? seasonLabel(state.sport, yr) + " season totals" : "Season totals";
+
+    // Basketball: show per-game averages instead of running totals
+    if (state.sport !== "football") {
+      var avg = null;
+      log.sections.forEach(function (section) {
+        section.groups.forEach(function (group) {
+          var labels = columnLabels(group.labels, group.rows);
+          var games = group.rows.length;
+          if (!games || labels.indexOf("PTS") === -1) return;
+          var sums = calcTotals(labels, group.rows);
+          var picks = [];
+          (pref || ["PTS", "REB", "AST", "STL", "BLK"]).forEach(function (want) {
+            var i = labels.indexOf(want);
+            var n = Number(sums[i]);
+            if (i !== -1 && isFinite(n) && sums[i] !== "\u2013") picks.push([want, (Math.round(n / games * 10) / 10).toFixed(1)]);
+          });
+          if (picks.length > 0 && (!avg || picks.length > avg.length)) avg = picks;
+        });
+      });
+      if (avg) {
+        best = avg;
+        title = (yr ? seasonLabel(state.sport, yr) + " " : "") + "season averages";
+      }
+    }
   }
 
   if (!best) return "";
