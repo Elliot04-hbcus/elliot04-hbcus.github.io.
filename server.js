@@ -1,3960 +1,1899 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#121212">
-<meta name="color-scheme" content="light dark">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="HBCU Surge">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
-<link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<title>HBCU Surge | SWAC &amp; MEAC</title>
+// =====================================================================
+//  server.js - serves your site, fetches game data, and runs Fan Talk
+//  (accounts, favorite teams, chat). Needs Node.js 18 or newer.
+//  Start it with:  node server.js
+//
+//  Optional settings (environment variables):
+//    PORT, DATA_DIR            where to listen / where fan-data.json and recruit-data.json are kept
+//    ADMIN_USERS               usernames that can open /admin (comma list)
+//    CONTACT_EMAIL             shown on the rules and privacy pages
+//    TRUST_PROXY=1             set when a host's proxy is in front (Render, Railway...)
+//    ALLOW_LINKS=1             allow links in chat
+//    BANNED_WORDS_FILE         word list (default: banned-words.txt)
+//    UPSTREAM_SITE, UPSTREAM_ATHLETE   where game data comes from
+//    UPSTREAM_IMG              where team logos and player photos come from
+//    MAIL_API_KEY, MAIL_FROM   Brevo email (reset codes, approval notices, alerts)
+//    SITE_URL, ADMIN_NOTIFY    optional: your site address; who gets new-request alerts (default CONTACT_EMAIL)
+// =====================================================================
 
-<script>
-/* Sets light or dark before the page paints, so there is no flash */
-(function () {
-  var mode = "auto";
-  try { mode = localStorage.getItem("hs-theme") || "auto"; } catch (e) {}
-  var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  var resolved = mode === "auto" ? (dark ? "dark" : "light") : mode;
-  document.documentElement.setAttribute("data-theme", resolved);
-})();
-</script>
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const util = require("util");
+const scrypt = util.promisify(crypto.scrypt);
 
-<style>
-/* =====================================================================
-   HBCU Surge - styles
-   Sections: 1 Colors  2 Basics  3 Header  4 Bottom nav  5 Scores
-             6 Teams   7 Standings  8 Tables  9 Pop-ups  10 Skeletons
-             11 Phones
-   ===================================================================== */
+const PORT = parseInt(process.env.PORT || "3000", 10);
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+const DATA_FILE = path.join(DATA_DIR, "fan-data.json");
+const ADMIN_USERS = (process.env.ADMIN_USERS || "").split(",")
+  .map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean);
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL || "";
+const TRUST_PROXY = process.env.TRUST_PROXY === "1";
+const ALLOW_LINKS = process.env.ALLOW_LINKS === "1";
+const WORDS_FILE = process.env.BANNED_WORDS_FILE || path.join(__dirname, "banned-words.txt");
 
-/* ---------- 1. COLORS (light and dark) ---------- */
-:root {
-  color-scheme: light;
-  --bg: #f2f2f2;
-  --card: #ffffff;
-  --card2: #f5f5f5;
-  --text: #111111;
-  --muted: #666666;
-  --line: #e6e6e6;
-  --chip: #dddddd;
-  --thead: #121212;
-  --header: #121212;
-  --accent: #cc0000;
-  --live: #d32f2f;
-  --win: #1b7f3b;
-  --next: #fff4f4;
-  --hover: #f7f7f7;
-  --field: #bbbbbb;
-  --shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  --shadow-hover: 0 3px 8px rgba(0, 0, 0, 0.18);
-  --overlay: rgba(0, 0, 0, 0.6);
-  --bottom-h: 60px;
+const SESSION_DAYS = 30;
+const MAX_FAVORITES = 5;
+const MAX_MESSAGE_LENGTH = 300;
+const MAX_STORED_MESSAGES = 5000;
+const REPORTS_TO_HIDE = 3;
+
+// ---------------------------------------------------------------------
+//  Game data sources (same as before)
+// ---------------------------------------------------------------------
+const SOURCES = {
+  "/api/site/": (process.env.UPSTREAM_SITE || "https://site.api.espn.com") + "/apis/site/v2/sports/",
+  "/api/athlete/": (process.env.UPSTREAM_ATHLETE || "https://site.web.api.espn.com") + "/apis/common/v3/sports/"
+};
+const dataCache = {};
+
+// ---------------------------------------------------------------------
+//  Teams people can choose as favorites.
+//  CHECK swac.org and meacsports.com: memberships change over time.
+// ---------------------------------------------------------------------
+function slug(name) {
+  return name.toLowerCase().replace(/&/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0e0e10;
-  --card: #1a1a1d;
-  --card2: #252529;
-  --text: #ececec;
-  --muted: #a3a3ab;
-  --line: #2c2c31;
-  --chip: #2c2c31;
-  --thead: #2a2a2f;
-  --header: #000000;
-  --accent: #e53935;
-  --live: #ff6b6b;
-  --win: #5ccf7c;
-  --next: #2b1a1c;
-  --hover: #222226;
-  --field: #4a4a50;
-  --shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
-  --shadow-hover: 0 3px 8px rgba(0, 0, 0, 0.6);
-  --overlay: rgba(0, 0, 0, 0.75);
-}
-
-/* ---------- 2. BASICS ---------- */
-* { box-sizing: border-box; margin: 0; padding: 0; }
-
-[hidden] { display: none !important; }
-
-html { -webkit-text-size-adjust: 100%; }
-
-body {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
-}
-
-body.modal-open { overflow: hidden; }
-
-button, a { -webkit-tap-highlight-color: transparent; }
-button { font-family: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
-
-h2 { margin-bottom: 0.8rem; font-size: 1.1rem; text-transform: uppercase; }
-h4 { margin: 1.2rem 0 0.5rem; font-size: 0.95rem; }
-.muted { color: var(--muted); font-size: 0.9rem; }
-.status-line { margin-bottom: 0.8rem; color: var(--muted); font-size: 0.85rem; }
-.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.fav-star { color: #f5a623; font-size: 0.85em; }
-
-/* ---------- 3. HEADER ---------- */
-.site-header {
-  background: var(--header); color: #fff; padding: 1rem 2rem;
-  display: flex; justify-content: space-between; align-items: center;
-  flex-wrap: wrap; gap: 1rem;
-}
-.brand { font-size: 1.5rem; text-transform: uppercase; }
-.brand span { color: var(--accent); }
-.header-right { display: flex; align-items: center; gap: 0.6rem; }
-.view-tabs { display: flex; gap: 0.4rem; }
-
-.view-btn, .nav-link {
-  background: #2a2a2a; color: #dddddd; border: none; border-radius: 999px;
-  padding: 0.4rem 1rem; font-size: 0.8rem; font-weight: 700; text-transform: uppercase;
-  text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
-}
-.view-btn.active { background: var(--accent); color: #fff; }
-
-.theme-btn {
-  background: #2a2a2a; color: #fff; border: none; border-radius: 50%;
-  width: 36px; height: 36px; font-size: 1.1rem; line-height: 1;
-}
-
-.tab {
-  background: transparent; border: none; border-bottom: 3px solid transparent;
-  color: #cccccc; padding: 0.6rem 1rem; font-weight: 700; text-transform: uppercase;
-}
-.tab.active { color: #fff; border-bottom-color: var(--accent); }
-
-/* ---------- 4. BOTTOM NAV (phones only) ---------- */
-.bottom-nav {
-  display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-  background: var(--header); border-top: 1px solid #2a2a2a;
-  padding-bottom: env(safe-area-inset-bottom);
-}
-.bottom-nav svg {
-  width: 24px; height: 24px; fill: none; stroke: currentColor;
-  stroke-width: 2; stroke-linejoin: round; stroke-linecap: round;
-}
-.bottom-nav .view-btn, .bottom-nav .nav-link {
-  flex: 1; flex-direction: column; gap: 2px; background: none; border-radius: 0;
-  color: #aaaaaa; font-size: 0.68rem; min-height: var(--bottom-h); padding: 0.4rem 0;
-  letter-spacing: 0.03em;
-}
-.bottom-nav .view-btn.active, .bottom-nav .nav-link.active { background: none; color: #ff6b63; }
-
-/* Pull to refresh bubble */
-.ptr {
-  position: fixed; top: 0; left: 50%; transform: translate(-50%, -120%); z-index: 40;
-  background: var(--thead); color: #fff; padding: 0.5rem 1rem; border-radius: 999px;
-  font-size: 0.8rem; font-weight: 700; pointer-events: none; opacity: 0; transition: opacity 0.15s;
-}
-
-/* ---------- 5. SCORES PAGE ---------- */
-.controls {
-  display: flex; justify-content: space-between; align-items: center;
-  flex-wrap: wrap; gap: 1rem; padding: 1rem 2rem 0;
-}
-.conf-filters { display: flex; gap: 0.5rem; }
-.chip {
-  background: var(--chip); color: var(--text); border: none; border-radius: 999px;
-  padding: 0.4rem 0.9rem; font-size: 0.8rem; font-weight: 700; text-transform: uppercase;
-}
-.chip.active { background: var(--accent); color: #fff; }
-.week-nav { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-.week-label { min-width: 190px; text-align: center; font-weight: 800; }
-.nav-btn {
-  background: var(--thead); color: #fff; border: none; border-radius: 6px;
-  padding: 0.45rem 0.8rem; font-size: 0.8rem; font-weight: 700;
-}
-.nav-btn-alt { background: var(--card); color: var(--text); border: 1px solid var(--field); }
-
-.layout { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem; padding: 1rem 2rem 2rem; }
-.status-bar {
-  display: flex; justify-content: space-between; align-items: center;
-  gap: 1rem; margin-bottom: 0.4rem; font-size: 0.8rem; color: var(--muted);
-}
-.hint { margin-bottom: 1rem; color: var(--muted); font-size: 0.8rem; }
-.hint-touch { display: none; }
-.link-btn {
-  background: none; border: none; color: var(--accent);
-  font-size: 0.8rem; font-weight: 700; text-decoration: underline;
-}
-.empty {
-  background: var(--card); border-radius: 8px; padding: 1.5rem;
-  color: var(--muted); text-align: center;
-}
-
-.day { margin-bottom: 1.5rem; }
-.day-title {
-  display: flex; align-items: center; gap: 0.6rem; padding-bottom: 0.4rem;
-  margin-bottom: 0.8rem; border-bottom: 2px solid var(--thead);
-  font-size: 1rem; text-transform: uppercase;
-}
-.day-title.today { border-bottom-color: var(--accent); }
-.today-tag {
-  background: var(--accent); color: #fff; border-radius: 4px;
-  padding: 1px 6px; font-size: 0.65rem;
-}
-.day-count { margin-left: auto; color: var(--muted); font-size: 0.75rem; font-weight: 500; text-transform: none; }
-.cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
-
-.game { background: var(--card); border-radius: 8px; padding: 1rem; box-shadow: var(--shadow); }
-.game.clickable { cursor: pointer; }
-.game.clickable:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
-.game-meta { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.6rem; }
-.badge { background: var(--card2); border-radius: 4px; padding: 2px 6px; font-size: 0.68rem; font-weight: 700; }
-.badge.live { background: var(--live); color: #fff; }
-.badge.final { background: var(--thead); color: #fff; }
-.tag { margin-left: auto; color: var(--muted); font-size: 0.65rem; font-weight: 700; text-transform: uppercase; }
-.team-row {
-  display: flex; justify-content: space-between; align-items: center;
-  gap: 0.5rem; padding: 0.35rem 0; font-size: 1.05rem;
-}
-.team-row.winner { font-weight: 800; }
-.team-info { display: flex; flex-direction: column; }
-.team-conf { color: var(--accent); font-size: 0.6rem; font-weight: 800; letter-spacing: 0.04em; }
-.team-record { color: var(--muted); font-size: 0.7rem; font-weight: 400; }
-.score { font-size: 1.2rem; font-weight: 800; }
-
-.summary { background: var(--card); border-radius: 8px; padding: 0.5rem 1rem; box-shadow: var(--shadow); }
-.summary-row { display: flex; justify-content: space-between; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
-.summary-row:last-child { border-bottom: none; }
-.summary-row strong { font-size: 1.1rem; }
-
-.site-footer { padding: 1.5rem 2rem 2rem; color: var(--muted); font-size: 0.75rem; text-align: center; }
-
-/* ---------- 6. TEAMS PAGE ---------- */
-.teams-view { padding: 1rem 2rem 2rem; }
-.conf-section { margin-bottom: 2rem; }
-.conf-heading {
-  display: flex; align-items: baseline; gap: 0.8rem;
-  padding-bottom: 0.4rem; margin-bottom: 1rem;
-  border-bottom: 3px solid var(--accent); font-size: 1.3rem;
-}
-.conf-count { color: var(--muted); font-size: 0.8rem; font-weight: 500; text-transform: none; }
-
-.teams-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-.team-card {
-  display: flex; flex-direction: column; gap: 0.3rem; background: var(--card); color: var(--text);
-  border: none; border-left: 6px solid var(--thead); border-radius: 8px; padding: 1rem; text-align: left;
-  font-size: 1rem; font-weight: 700; box-shadow: var(--shadow);
-}
-.team-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
-.team-card-conf { color: var(--accent); font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; }
-.team-card-top { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
-.team-logo { width: 36px; height: 36px; flex: none; object-fit: contain; background: #fff; border-radius: 6px; padding: 2px; }
-.team-logo.big { width: 52px; height: 52px; }
-.player-cell { display: flex; align-items: center; gap: 0.6rem; }
-.avatar {
-  position: relative; flex: none; width: 34px; height: 34px; border-radius: 50%; overflow: hidden;
-  background: var(--thead); color: #e6e6e6; font-size: 0.7rem; font-weight: 800;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--card); }
-
-.subtabs { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.8rem 0 1rem; border-bottom: 2px solid var(--line); }
-.subtab {
-  background: none; border: none; border-bottom: 3px solid transparent; margin-bottom: -2px;
-  padding: 0.6rem 1.1rem; color: var(--muted); font-size: 0.9rem; font-weight: 700; text-transform: uppercase;
-}
-.subtab:hover { color: var(--text); }
-.subtab.active { color: var(--text); border-bottom-color: var(--accent); }
-
-.team-head { display: flex; align-items: center; gap: 0.8rem; margin-top: 1rem; }
-.team-head h2 { margin-bottom: 0; font-size: 1.4rem; }
-.team-conf-tag { background: var(--accent); color: #fff; border-radius: 4px; padding: 2px 8px; font-size: 0.7rem; font-weight: 800; }
-
-/* ---------- 7. STANDINGS PAGE ---------- */
-.standings-view { padding: 1rem 2rem 2rem; }
-.standings-table th, .standings-table td {
-  text-align: center; white-space: nowrap; padding: 0.6rem 0.7rem; font-size: 0.9rem;
-}
-.standings-table th:first-child, .standings-table td:first-child { text-align: left; }
-.standings-table td:first-child { white-space: normal; min-width: 150px; font-weight: 700; }
-.standings-table tbody tr.clickable { cursor: pointer; }
-.standings-table tbody tr.clickable:hover td { background: var(--hover); }
-.standings-table tr.leader td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
-.standings-table tr.pending td { color: var(--muted); font-weight: 400; }
-.standings-table th:first-child, .standings-table td:first-child { position: sticky; left: 0; z-index: 1; }
-.standings-table tbody td:first-child { background: var(--card); }
-.standings-table thead th:first-child { background: var(--thead); z-index: 2; }
-.rank { display: inline-block; min-width: 1.5rem; color: var(--muted); font-weight: 700; }
-.streak-w { color: var(--win); font-weight: 700; }
-.streak-l { color: var(--live); font-weight: 700; }
-.division-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; align-items: start; }
-.division-title { margin-bottom: 0.6rem; font-size: 1rem; text-transform: uppercase; }
-@media (max-width: 900px) {
-  .division-grid { grid-template-columns: 1fr; }
-}
-
-/* ---------- 8. TABLES ---------- */
-table { width: 100%; background: var(--card); border-collapse: collapse; border-radius: 8px; overflow: hidden; }
-th, td { padding: 0.6rem 0.8rem; text-align: left; border-bottom: 1px solid var(--line); }
-th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: uppercase; }
-
-.result { display: inline-block; min-width: 1.4rem; margin-right: 0.3rem; font-weight: 800; }
-.result.win { color: var(--win); }
-.result.loss, .result.live { color: var(--live); }
-.season-picker { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0.6rem; color: var(--muted); font-size: 0.8rem; font-weight: 700; text-transform: uppercase; }
-.season-picker select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 0.95rem; font-weight: 600; text-transform: none; color: var(--text); background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%234a6fd8' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 0.9rem center; border: 1px solid var(--line); border-radius: 999px; padding: 0.45rem 2.4rem 0.45rem 1.1rem; min-height: 40px; cursor: pointer; }
-.schedule-table tr.next-game td { background: var(--next); font-weight: 700; }
-.schedule-table tr.clickable { cursor: pointer; }
-.schedule-table tr.clickable:hover td { background: var(--hover); }
-
-.roster-tools { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin: 0.8rem 0; }
-.roster-tools .status-line { margin-bottom: 0; }
-.search-box {
-  padding: 0.5rem 0.8rem; border: 1px solid var(--field); border-radius: 6px; font-size: 0.9rem;
-  min-width: 220px; background: var(--card); color: var(--text);
-}
-.player-link { background: none; border: none; padding: 0.2rem 0; color: var(--accent); font-size: inherit; font-weight: 700; text-align: left; }
-.player-link:hover { text-decoration: underline; }
-.pos { margin-left: 0.4rem; color: var(--muted); font-size: 0.7rem; font-weight: 400; }
-
-.stats-table th, .stats-table td,
-.box-table th, .box-table td,
-.log-table th, .log-table td { white-space: nowrap; text-align: center; padding: 0.45rem 0.6rem; font-size: 0.85rem; }
-.box-table td:first-child, .box-table th:first-child,
-.log-table td:first-child, .log-table th:first-child { text-align: left; }
-.box-table td:first-child { white-space: normal; min-width: 120px; }
-.log-table td:nth-child(2) { text-align: left; }
-.stats-table tbody th { background: var(--card2); color: var(--text); text-align: left; text-transform: none; }
-.total-row th, .total-row td { background: var(--card2); color: var(--text); font-weight: 800; text-transform: none; }
-.note { margin-top: 0.5rem; color: var(--muted); font-size: 0.75rem; }
-
-/* First column stays visible while the stats scroll sideways */
-.box-table th:first-child, .box-table td:first-child,
-.log-table th:first-child, .log-table td:first-child,
-.stats-table th:first-child, .stats-table td:first-child { position: sticky; left: 0; z-index: 1; }
-.box-table tbody td:first-child, .log-table tbody td:first-child { background: var(--card); }
-.box-table thead th:first-child, .log-table thead th:first-child, .stats-table thead th:first-child { background: var(--thead); z-index: 2; }
-.stats-table tbody th:first-child { background: var(--card2); }
-.total-row th:first-child, .total-row td:first-child { background: var(--card2); }
-
-/* ---------- 9. POP-UPS ---------- */
-.modal {
-  position: fixed; inset: 0; z-index: 50; display: flex; align-items: center;
-  justify-content: center; padding: 1rem; background: var(--overlay);
-}
-.modal-top { z-index: 60; }
-.modal-box {
-  position: relative; width: 100%; max-width: 720px; max-height: 90vh;
-  overflow-y: auto; background: var(--card); color: var(--text); border-radius: 10px; padding: 1.5rem;
-}
-.modal-box.wide { max-width: 940px; }
-.modal-close {
-  position: absolute; top: 0.6rem; right: 0.8rem; background: none; border: none;
-  font-size: 1.8rem; line-height: 1; color: var(--text);
-}
-
-.player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
-.player-name-block { flex: 0 1 auto; min-width: 0; }
-.player-details { flex: 0 1 auto; margin-left: 1rem; }
-.player-details dl { margin: 0; display: grid; gap: 0.55rem; border-left: 2px solid var(--line); padding-left: 1.3rem; }
-.player-details dl > div { display: grid; grid-template-columns: 6.2rem 1fr; gap: 0.6rem; align-items: baseline; }
-.player-details dt { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
-.player-details dd { margin: 0; font-weight: 700; }
-@media (max-width: 640px) { .player-details { flex-basis: 100%; margin-left: 0; } }
-.quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
-.quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
-.quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
-.quick-label { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
-/* Player pop-up header: same layout on phones and desktop */
-.player-head { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0.15rem 1rem; align-items: center; margin-top: 0.4rem; }
-.player-head .player-number { grid-row: 1 / 3; }
-.player-name-block { display: contents; }
-.player-name-block h3 { grid-column: 2; align-self: end; margin: 0; font-size: 1.3rem; line-height: 1.15; }
-.player-name-block #player-sub { grid-column: 2; align-self: start; margin: 0; }
-.player-number.has-photo { width: 64px; height: 64px; }
-.quick-totals { grid-column: 1 / -1; margin-top: 0.7rem; padding: 0.6rem 0.8rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-.quick-totals .quick-label { margin: 0 0 0.2rem; }
-.quick-totals dl { justify-content: space-between; gap: 0.4rem 0.6rem; margin: 0; }
-.quick-totals dd { font-size: 1.15rem; }
-.player-details { grid-column: 1 / -1; margin: 0.6rem 0 0; }
-.player-details dl { border-left: none; padding-left: 0; gap: 0.35rem; border-top: 1px solid var(--line); padding-top: 0.7rem; }
-.player-details dl > div { grid-template-columns: 6rem 1fr; }
-#player-split.subtabs { flex-wrap: nowrap; overflow: visible; gap: 0; margin: 0.2rem 0 0.9rem; padding: 3px; background: var(--chip); border: none; border-radius: 999px; }
-#player-split .subtab { flex: 1 1 0; min-height: 38px; padding: 0.4rem 0.6rem; text-align: center; border: none; border-radius: 999px; }
-#player-split .subtab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
-@media (max-width: 640px) {
-  .log-table th, .log-table td { padding: 0.4rem 0.5rem; font-size: 0.8rem; }
-}
-.player-number {
-  position: relative; flex: none; overflow: hidden;
-  display: flex; align-items: center; justify-content: center; width: 56px; height: 56px;
-  border-radius: 50%; background: var(--thead); color: #fff; font-size: 1.2rem; font-weight: 800;
-}
-.player-number.has-photo { width: 76px; height: 76px; overflow: visible; }
-.player-number img.player-photo {
-  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; background: var(--card);
-  border: 2px solid var(--line);
-}
-.jersey-badge {
-  position: absolute; right: -4px; bottom: -4px; min-width: 26px; height: 26px; padding: 0 5px; border-radius: 13px;
-  background: var(--thead); color: #fff; font-size: 0.75rem; font-weight: 800; display: flex; align-items: center; justify-content: center;
-  border: 2px solid var(--card);
-}
-.player-number:not(:has(img.player-photo)) .jersey-badge { display: none; }
-.bio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0.8rem; margin-bottom: 0.4rem; }
-.bio-grid dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
-.bio-grid dd { font-weight: 700; }
-
-.gh-teams { display: grid; gap: 0.3rem; margin-bottom: 0.3rem; max-width: 460px; }
-.gh-team { display: flex; justify-content: space-between; align-items: center; font-size: 1.3rem; }
-.gh-team.winner { font-weight: 800; }
-.gh-score { font-size: 1.7rem; font-weight: 800; }
-.linescore { margin: 0.8rem 0 0; max-width: 460px; }
-.linescore th, .linescore td { text-align: center; padding: 0.3rem 0.6rem; font-size: 0.8rem; }
-.linescore th:first-child, .linescore td:first-child { text-align: left; }
-
-/* ---------- 10. SKELETON PLACEHOLDERS ---------- */
-.skeleton {
-  position: relative; overflow: hidden; background: var(--card);
-  border-radius: 8px; box-shadow: var(--shadow);
-}
-.skel-line { height: 14px; border-radius: 6px; background: var(--card2); margin: 0.7rem 1rem; }
-.skeleton::after {
-  content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(128, 128, 128, 0.18), transparent);
-  transform: translateX(-100%); animation: shimmer 1.3s infinite;
-}
-@keyframes shimmer { to { transform: translateX(100%); } }
-@keyframes sheet-up { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
-
-@media (prefers-reduced-motion: reduce) {
-  .skeleton::after { animation: none; }
-  .modal-box { animation: none !important; }
-}
-
-@media (pointer: coarse) {
-  html { overscroll-behavior-y: contain; }
-  .hint-mouse { display: none; }
-  .hint-touch { display: inline; }
-}
-
-/* ---------- ADDED: favorites, live updates ---------- */
-.status-actions { display: flex; align-items: center; gap: 1rem; }
-.auto-toggle { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; cursor: pointer; min-height: 28px; }
-.auto-toggle input { width: 18px; height: 18px; }
-.team-card-wrap { position: relative; }
-.team-card-wrap .team-card { width: 100%; padding-right: 3rem; }
-.fav-toggle {
-  position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; background: none; border: none;
-  font-size: 1.4rem; color: var(--muted); border-radius: 50%;
-}
-.fav-toggle.on { color: #f5a623; }
-.team-head { flex-wrap: wrap; }
-.team-head .nav-btn { margin-left: auto; }
-.site-footer a { color: var(--muted); }
-:focus-visible { outline: 3px solid #2f7df6; outline-offset: 2px; }
-
-/* ---------- ADDED: home page ---------- */
-.home-view { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; padding: 1rem 2rem 2rem; align-items: start; }
-.home-panel { min-width: 0; }
-.home-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; }
-.home-head h2 { font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.04em; }
-.home-sub { color: var(--muted); font-size: 0.8rem; margin-bottom: 0.7rem; min-height: 1.2em; }
-.home-conf { margin-bottom: 1.2rem; }
-.home-conf h3 { font-size: 0.8rem; margin-bottom: 0.3rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-.home-table { width: 100%; border-collapse: collapse; background: var(--card); box-shadow: var(--shadow); }
-.home-table th { padding: 0.4rem 0.6rem; font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; text-align: left; border-bottom: 1px solid var(--line); }
-.home-table th.num, .home-table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.home-table td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
-.home-table tr.clickable { cursor: pointer; }
-.home-table tr.clickable:hover { background: var(--hover); }
-.home-table .rank { color: var(--muted); display: inline-block; width: 1.4rem; }
-@media (max-width: 760px) { .home-view { grid-template-columns: 1fr; padding: 0.8rem 1rem 1.5rem; gap: 1.2rem; } }
-
-/* ---------- 11. PHONES ---------- */
-@media (max-width: 700px) {
-  body { padding-bottom: calc(var(--bottom-h) + env(safe-area-inset-bottom)); }
-
-  /* Header: logo + theme button on top, sport switch below */
-  .site-header { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 0.7rem 1rem 0.5rem; gap: 0.5rem; }
-  .brand { font-size: 1.25rem; }
-  .view-tabs { display: none; }
-  .header-right { display: contents; }
-  .theme-btn { order: 2; width: 44px; height: 44px; }
-  .sport-tabs { order: 3; grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); }
-  .tab { text-align: center; padding: 0.7rem 0.5rem; min-height: 44px; }
-  .bottom-nav { display: flex; }
-
-  /* Sticky filters and week buttons */
-  .controls {
-    position: sticky; top: 0; z-index: 15; background: var(--bg); flex-direction: column;
-    align-items: stretch; gap: 0.5rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--line);
-  }
-  .conf-filters { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
-  .conf-filters::-webkit-scrollbar { display: none; }
-  .chip { flex: 0 0 auto; min-height: 44px; padding: 0.5rem 1.1rem; font-size: 0.85rem; }
-  .week-nav { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 0.4rem; width: 100%; }
-  .week-label { min-width: 0; align-self: center; font-size: 0.9rem; }
-  .nav-btn { min-height: 44px; font-size: 0.85rem; }
-  #this-week { grid-column: 1 / -1; min-height: 36px; }
-
-  /* Games */
-  .layout { grid-template-columns: 1fr; padding: 0.8rem 1rem 1.5rem; gap: 1rem; }
-  .layout > aside { order: -1; }
-  .layout > aside h2 { display: none; }
-  .summary { display: grid; grid-template-columns: repeat(5, 1fr); text-align: center; padding: 0.5rem 0.3rem; }
-  .summary-row { flex-direction: column-reverse; align-items: center; border: none; padding: 0.2rem; }
-  .summary-row span { font-size: 0.62rem; color: var(--muted); }
-  .cards { grid-template-columns: 1fr; }
-  .day-title { position: sticky; top: var(--controls-h, 0px); z-index: 5; background: var(--bg); padding-top: 0.5rem; }
-  .game { padding: 0.9rem; }
-
-  /* Teams and standings */
-  .teams-view { padding: 0.8rem 1rem 1.5rem; }
-  .standings-view { padding: 0.8rem 1rem 1.5rem; }
-  .standings-table th, .standings-table td { padding: 0.55rem 0.5rem; font-size: 0.85rem; }
-  .teams-grid { grid-template-columns: repeat(2, 1fr); gap: 0.6rem; }
-  .team-card { padding: 0.8rem; font-size: 0.95rem; min-height: 64px; }
-  .team-head h2 { font-size: 1.15rem; }
-  .subtabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .subtabs::-webkit-scrollbar { display: none; }
-  .subtab { flex: 0 0 auto; white-space: nowrap; min-height: 44px; padding: 0.6rem 1rem; }
-  .roster-tools { flex-direction: column; align-items: stretch; gap: 0.4rem; }
-  .search-box { width: 100%; min-width: 0; min-height: 44px; font-size: 16px; }
-  .hide-sm { display: none; }
-  th, td { padding: 0.55rem 0.5rem; }
-  .player-link { padding: 0.35rem 0; }
-  .nav-btn, .link-btn { min-height: 44px; }
-  .site-footer { padding: 1rem 1rem 1.5rem; }
-
-  /* Pop-ups become full-screen sheets */
-  .modal { padding: 0; align-items: flex-end; }
-  .modal-box, .modal-box.wide {
-    max-width: none; width: 100%; height: 100%; max-height: 100%; border-radius: 0;
-    padding: 3.5rem 1rem 2rem; animation: sheet-up 0.22s ease-out;
-  }
-  .modal-close {
-    position: fixed; top: calc(env(safe-area-inset-top) + 6px); right: 10px;
-    width: 44px; height: 44px; border-radius: 50%; background: var(--card2);
-    font-size: 1.6rem; z-index: 2;
-  }
-  .gh-team { font-size: 1.1rem; }
-  .gh-score { font-size: 1.5rem; }
-  .box-table th, .box-table td, .log-table th, .log-table td, .stats-table th, .stats-table td {
-    font-size: 0.8rem; padding: 0.4rem 0.5rem;
-  }
-}
-</style>
-</head>
-
-<body>
-
-<div id="ptr" class="ptr" aria-hidden="true">Pull to refresh</div>
-
-<!-- ==================== HEADER ==================== -->
-<header class="site-header">
-  <h1 class="brand">HBCU <span>Surge</span></h1>
-
-  <nav class="view-tabs" aria-label="Choose a page">
-    <button class="view-btn active" data-view="home">Home</button>
-    <button class="view-btn" data-view="scores">Scores</button>
-    <button class="view-btn" data-view="teams">Teams</button>
-    <button class="view-btn" data-view="standings">Standings</button>
-    <a class="nav-link" href="/fan-talk">Fan Talk</a>
-    <a class="nav-link" href="/recruiting">Recruiting</a>
-  </nav>
-
-  <div class="header-right">
-    <nav class="sport-tabs" aria-label="Choose a sport">
-      <button class="tab active" data-sport="football">Football</button>
-      <button class="tab" data-sport="basketball">MBB</button>
-      <button class="tab" data-sport="wbb">WBB</button>
-    </nav>
-    <button id="theme-btn" class="theme-btn" aria-label="Change theme" title="Change theme">&#9680;</button>
-  </div>
-</header>
-
-<!-- ==================== HOME PAGE ==================== -->
-<section id="home-view" class="home-view" aria-label="Home">
-  <div class="home-panel">
-    <div class="home-head"><h2>Games</h2><button class="link-btn" data-goto="scores">All scores &rarr;</button></div>
-    <p class="home-sub" id="home-games-sub"></p>
-    <div id="home-games"></div>
-  </div>
-  <div class="home-panel">
-    <div class="home-head"><h2>Standings</h2><button class="link-btn" data-goto="standings">Full standings &rarr;</button></div>
-    <p class="home-sub" id="home-standings-sub"></p>
-    <div id="home-standings"></div>
-  </div>
-</section>
-
-<!-- ==================== SCORES PAGE ==================== -->
-<section id="scores-controls" class="controls" hidden>
-  <div class="conf-filters" aria-label="Choose a conference">
-    <button class="chip active" data-conf="ALL">All</button>
-    <button class="chip" data-conf="SWAC">SWAC</button>
-    <button class="chip" data-conf="MEAC">MEAC</button>
-    <button class="chip" data-conf="MINE" id="chip-mine">&#9733; Mine</button>
-  </div>
-
-  <div class="week-nav" aria-label="Choose a week">
-    <button id="prev-week" class="nav-btn">&larr; Prev</button>
-    <div id="week-label" class="week-label"></div>
-    <button id="next-week" class="nav-btn">Next &rarr;</button>
-    <button id="this-week" class="nav-btn nav-btn-alt">This week</button>
-  </div>
-</section>
-
-<main id="scores-layout" class="layout" hidden>
-  <section>
-    <div class="status-bar">
-      <span id="status-text"></span>
-      <span class="status-actions">
-        <label class="auto-toggle" id="live-wrap" hidden><input type="checkbox" id="live-toggle" checked> Live updates</label>
-        <button id="refresh" class="link-btn">Refresh</button>
-      </span>
-    </div>
-    <p class="hint">
-      <span class="hint-mouse">Click any game to see its box score and player stats.</span>
-      <span class="hint-touch">Tap any game for its box score. Swipe left or right to change weeks, or pull down to refresh.</span>
-    </p>
-    <div id="schedule"></div>
-  </section>
-
-  <aside>
-    <h2>Week at a glance</h2>
-    <div id="summary" class="summary"></div>
-  </aside>
-</main>
-
-<!-- ==================== TEAMS PAGE ==================== -->
-<section id="teams-view" class="teams-view" hidden>
-
-  <div id="teams-list-panel">
-    <p id="teams-status" class="status-line"></p>
-    <div id="teams-sections"></div>
-  </div>
-
-  <div id="team-panel" hidden>
-    <button id="team-back" class="nav-btn">&larr; All teams</button>
-
-    <div class="team-head">
-      <img id="team-logo" class="team-logo big" alt="" hidden draggable="false">
-      <h2 id="team-title"></h2>
-      <span id="team-conf-tag" class="team-conf-tag"></span>
-      <button id="team-follow" class="nav-btn nav-btn-alt" aria-pressed="false">&#9734; Follow</button>
-    </div>
-
-    <div id="detail-tabs" class="subtabs" aria-label="Choose what to view">
-      <button class="subtab active" data-ttab="schedule">Schedule</button>
-      <button class="subtab" data-ttab="roster">Roster</button>
-      <button class="subtab" data-ttab="coaches">Coaches</button>
-    </div>
-
-    <div id="schedule-pane">
-      <label class="season-picker">Season <select id="season-select" aria-label="Choose a season"></select></label>
-      <p id="team-schedule-status" class="status-line"></p>
-      <p class="hint">Tap a game for its box score.</p>
-      <div class="table-wrap">
-        <table class="schedule-table">
-          <thead><tr><th>Date</th><th>Opponent</th><th>Result / Time</th></tr></thead>
-          <tbody id="team-schedule-body"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div id="coaches-pane" hidden>
-      <p id="coaches-status" class="status-line"></p>
-      <div class="table-wrap">
-        <table class="roster-table">
-          <thead><tr><th>Name</th><th>Role</th></tr></thead>
-          <tbody id="coaches-body"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div id="roster-pane" hidden>
-      <div class="roster-tools">
-        <input id="roster-search" class="search-box" type="search"
-               placeholder="Search players" aria-label="Search players">
-        <span id="roster-status" class="status-line"></span>
-      </div>
-      <div class="table-wrap">
-        <table class="roster-table">
-          <thead>
-            <tr>
-              <th>#</th><th>Name</th><th>Pos</th><th>Class</th>
-              <th class="hide-sm">Ht</th><th class="hide-sm">Wt</th><th class="hide-sm">Hometown</th>
-            </tr>
-          </thead>
-          <tbody id="roster-body"></tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-</section>
-
-<!-- ==================== STANDINGS PAGE ==================== -->
-<section id="standings-view" class="standings-view" hidden>
-  <div class="status-bar">
-    <span id="standings-status"></span>
-    <button id="standings-refresh" class="link-btn">Refresh</button>
-  </div>
-  <p class="hint">
-    <span class="hint-mouse">Click a team to open its schedule and roster.</span>
-    <span class="hint-touch">Tap a team to open its schedule and roster.</span>
-  </p>
-  <div id="standings-sections"></div>
-  <p id="standings-note" class="note"></p>
-</section>
-
-<!-- ==================== GAME POP-UP (box score) ==================== -->
-<div id="game-modal" class="modal" hidden>
-  <div class="modal-box wide" role="dialog" aria-modal="true" aria-label="Game details">
-    <button id="game-close" class="modal-close" aria-label="Close">&times;</button>
-    <div id="game-head"></div>
-    <div id="game-tabs" class="subtabs"></div>
-    <div id="game-body"></div>
-  </div>
-</div>
-
-<!-- ==================== PLAYER POP-UP ==================== -->
-<div id="player-modal" class="modal modal-top" hidden>
-  <div class="modal-box wide" role="dialog" aria-modal="true" aria-label="Player details">
-    <button id="modal-close" class="modal-close" aria-label="Close">&times;</button>
-    <div id="player-head"></div>
-    <div id="player-tabs" class="subtabs" aria-label="Choose what to view">
-      <button class="subtab active" data-ptab="games">Game by game</button>
-      <button class="subtab" data-ptab="season">Season totals</button>
-    </div>
-    <div id="player-split" class="subtabs" aria-label="Passing or rushing" hidden>
-      <button class="subtab active" data-psplit="pass">Passing</button>
-      <button class="subtab" data-psplit="rush">Rushing</button>
-    </div>
-    <div id="player-games"></div>
-    <div id="player-season" hidden></div>
-  </div>
-</div>
-
-<footer class="site-footer">
-  <p>Scores, schedules, rosters and stats are for information only and may be delayed or incomplete.
-     This site is independent and is not affiliated with any conference or school.</p>
-  <p><a href="rules.html">Community rules</a> &middot; <a href="privacy.html">Privacy</a></p>
-</footer>
-
-<!-- ==================== BOTTOM NAV (phones) ==================== -->
-<nav class="bottom-nav" aria-label="Main">
-  <button class="view-btn active" data-view="home">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
-    <span>Home</span>
-  </button>
-  <button class="view-btn" data-view="scores">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
-    <span>Scores</span>
-  </button>
-  <button class="view-btn" data-view="teams">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
-    <span>Teams</span>
-  </button>
-  <button class="view-btn" data-view="standings">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
-    <span>Standings</span>
-  </button>
-  <a class="nav-link" href="/fan-talk">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
-    <span>Fan Talk</span>
-  </a>
-  <a class="nav-link" href="/recruiting">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
-    <span>Recruit</span>
-  </a>
-</nav>
-
-
-<script>
-/* =====================================================================
-   HBCU Surge - all JavaScript
-   Sections:
-     1 Settings          2 Helpers (dates, theme, saved data)
-     3 Scores data       4 Teams data        5 Game + player data
-     6 Scores page       7 Teams page        8 Standings page
-     9 Game pop-up      10 Player pop-up    11 Buttons + touch
-    12 Start
-   ===================================================================== */
-
-/* ---------- 1. SETTINGS (edit these) ---------- */
-
-// Your online data helper (a free Cloudflare Worker). If you named your
-// Worker something other than "hbcu-surge-data", change this address.
-// Leave it "" when you are only using the site on your own computer.
-var PROXY_URL = "https://hbcu-surge-data.elliotross04.workers.dev";
-
-// Which route the data takes:
-//   1. http://localhost:3000 (node server.js)  -> your helper server
-//   2. PROXY_URL filled in                      -> your online data helper
-// On when you run node server.js locally (port 3000) or host it on a real server.
-// Off when opened as a file or on a static host like GitHub Pages (those use PROXY_URL).
-var USE_SERVER = location.port === "3000" ||
-  (/^https?:$/.test(location.protocol) && !/(github\.io|pages\.dev)$/.test(location.hostname));
-var SITE_BASE = "/api/site/";
-var ATHLETE_BASE = "/api/athlete/";
-
-if (!USE_SERVER && PROXY_URL) {
-  var proxyRoot = PROXY_URL.replace(/\/+$/, "");
-  SITE_BASE = proxyRoot + "/site/";
-  ATHLETE_BASE = proxyRoot + "/athlete/";
-}
-
-var CONFIG = {
-  // Data routes (handled by your helper). They can change without notice.
-  apiBase: SITE_BASE,
-  athleteApi: ATHLETE_BASE,
-  basketballLeague: "basketball/mens-college-basketball",
-  wbbLeague: "basketball/womens-college-basketball",
-  footballLeague: "football/college-football",
-  basketballGroup: "50",   // all Division I
-  footballGroup: "81",     // FCS
-// SWAC divisions (football). CHECK swac.org: schools can move between divisions.
-  swacDivisions: {
-    East: ["Alabama A&M", "Alabama State", "Bethune-Cookman", "Florida A&M", "Jackson State", "Mississippi Valley State"],
-    West: ["Alcorn State", "Arkansas-Pine Bluff", "Grambling State", "Prairie View A&M", "Southern", "Texas Southern"]
-  },
-
-  // Sports that use the East/West split on the Standings page.
-  // Add "basketball" to this list to split basketball too.
-  divisionSports: ["football"],
-
-  // Optional real conference ID numbers (leave "" to use the team lists)
-  swacId: "",
-  meacId: "",
-
-  // CHECK swac.org and meacsports.com: memberships change over time.
-  swacTeams: [
+const TEAM_NAMES = {
+  SWAC: [
     "Alabama A&M", "Alabama State", "Alcorn State", "Arkansas-Pine Bluff",
-    "Bethune-Cookman", "Florida A&M", "Grambling", "Grambling State",
-    "Jackson State", "Mississippi Valley State", "Prairie View A&M",
-    "Southern", "Texas Southern"
+    "Bethune-Cookman", "Florida A&M", "Grambling State", "Jackson State",
+    "Mississippi Valley State", "Prairie View A&M", "Southern", "Texas Southern"
   ],
-  meacTeams: [
-    "Coppin State", "Delaware State", "Howard", "Maryland Eastern Shore", "UMES",
-    "Morgan State", "Norfolk State", "North Carolina Central", "NC Central",
-    "South Carolina State", "SC State"
-  ],
-
-  // Built-in team list. Any team that live data doesn't return is added
-  // from here. "noFootball" hides a school on the football tab.
-  // CHECK this against swac.org and meacsports.com too.
-  fallbackTeams: [
-    { name: "Alabama A&M", conf: "SWAC" },
-    { name: "Alabama State", conf: "SWAC" },
-    { name: "Alcorn State", conf: "SWAC" },
-    { name: "Arkansas-Pine Bluff", conf: "SWAC" },
-    { name: "Bethune-Cookman", conf: "SWAC" },
-    { name: "Florida A&M", conf: "SWAC" },
-    { name: "Grambling State", conf: "SWAC", espn: "2755", aliases: ["Grambling"] },
-    { name: "Jackson State", conf: "SWAC" },
-    { name: "Mississippi Valley State", conf: "SWAC" },
-    { name: "Prairie View A&M", conf: "SWAC", espn: "2504" },
-    { name: "Southern", conf: "SWAC", espn: "2582" },
-    { name: "Texas Southern", conf: "SWAC", espn: "2640" },
-    { name: "Coppin State", conf: "MEAC", noFootball: true },
-    { name: "Delaware State", conf: "MEAC" },
-    { name: "Howard", conf: "MEAC" },
-    { name: "Maryland Eastern Shore", conf: "MEAC", aliases: ["UMES"], noFootball: true },
-    { name: "Morgan State", conf: "MEAC" },
-    { name: "Norfolk State", conf: "MEAC" },
-    { name: "North Carolina Central", conf: "MEAC", aliases: ["NC Central"] },
-    { name: "South Carolina State", conf: "MEAC", espn: "2569", aliases: ["SC State"] }
+  MEAC: [
+    "Coppin State", "Delaware State", "Howard", "Maryland Eastern Shore",
+    "Morgan State", "Norfolk State", "North Carolina Central", "South Carolina State"
   ]
 };
 
+const TEAMS = [];
+Object.keys(TEAM_NAMES).forEach(function (conf) {
+  TEAM_NAMES[conf].forEach(function (name) {
+    TEAMS.push({ id: slug(name), name: name, conf: conf });
+  });
+});
 
-/* ---------- 2. HELPERS ---------- */
-function $(id) { return document.getElementById(id); }
-
-// Stops odd characters in names from breaking the page
-function esc(text) {
-  return String(text)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function teamName(id) {
+  const team = TEAMS.find(function (t) { return t.id === id; });
+  return team ? team.name : "";
 }
 
-function pad(n) { return String(n).padStart(2, "0"); }
-
-function capitalize(text) {
-  text = String(text || "");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+function validRoom(room) {
+  return room === "general" || TEAMS.some(function (t) { return t.id === room; });
 }
 
-function startOfDay(date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
+const RESERVED_NAMES = ["admin", "administrator", "moderator", "mod", "staff", "support", "hbcusurge", "system"];
 
-// Date -> "2026-11-07"
-function dayKey(date) {
-  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
-}
+// ---------------------------------------------------------------------
+//  Saved data (a simple file). Fine for learning and small groups.
+// ---------------------------------------------------------------------
+let db = { users: [], sessions: [], messages: [], reports: [], nextMessageId: 1 };
 
-// Date -> "20261107"
-function apiDate(date) {
-  return date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate());
-}
-
-function addDays(date, days) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-}
-
-// Weeks run Monday to Sunday
-function startOfWeek(date) {
-  var d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  var day = d.getDay();
-  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
-  return d;
-}
-
-function weekDays(weekStart) {
-  var days = [];
-  for (var i = 0; i < 7; i++) days.push(addDays(weekStart, i));
-  return days;
-}
-
-// Is this whole week already over?
-function weekIsPast(weekStart) {
-  return addDays(weekStart, 6) < startOfDay(new Date());
-}
-
-function weekRangeLabel(weekStart) {
-  var end = addDays(weekStart, 6);
-  var opts = { month: "short", day: "numeric" };
-  return weekStart.toLocaleDateString([], opts) + " \u2013 " +
-         end.toLocaleDateString([], opts) + ", " + end.getFullYear();
-}
-
-function dayHeading(key) {
-  var p = key.split("-");
-  var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
-  return d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
-}
-
-function leagueOf(sport) {
-  if (sport === "football") return CONFIG.footballLeague;
-  if (sport === "wbb") return CONFIG.wbbLeague;
-  return CONFIG.basketballLeague;
-}
-
-function groupOf(sport) {
-  return sport === "football" ? CONFIG.footballGroup : CONFIG.basketballGroup;
-}
-
-// "Arkansas-Pine Bluff" -> "arkansas pine bluff"
-function normalize(text) {
-  return String(text || "").toLowerCase().replace(/[^a-z0-9&]/g, " ").replace(/\s+/g, " ").trim();
-}
-
-var SWAC_NAMES = CONFIG.swacTeams.map(normalize);
-var MEAC_NAMES = CONFIG.meacTeams.map(normalize);
-
-// Returns "SWAC", "MEAC", or null
-function detectConf(team) {
-  if (!team) return null;
-  if (CONFIG.swacId && String(team.conferenceId) === CONFIG.swacId) return "SWAC";
-  if (CONFIG.meacId && String(team.conferenceId) === CONFIG.meacId) return "MEAC";
-  var names = [team.location, team.shortDisplayName, team.displayName].map(normalize);
-  for (var i = 0; i < names.length; i++) {
-    if (SWAC_NAMES.indexOf(names[i]) !== -1) return "SWAC";
-    if (MEAC_NAMES.indexOf(names[i]) !== -1) return "MEAC";
-  }
-  return null;
-}
-
-// Downloads data. Error messages are short and don't include the web address.
-async function fetchJson(url) {
-  var response;
+function loadDb() {
   try {
-    response = await fetch(url);
+    const saved = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    db = Object.assign(db, saved);
   } catch (error) {
-    console.warn("Request failed:", url, error);
-    throw new Error("the browser could not reach the data source; it may be blocked");
-  }
-  if (!response.ok) {
-    console.warn("Bad response:", url, response.status);
-    throw new Error("server answered with code " + response.status);
-  }
-  return response.json();
-}
-
-// Turns a score (number, text or object) into text
-function scoreText(score) {
-  if (score === undefined || score === null) return "";
-  if (typeof score === "object") {
-    if (score.displayValue !== undefined) return String(score.displayValue);
-    if (score.value !== undefined) return String(score.value);
-    return "";
-  }
-  return String(score);
-}
-
-// Label for a quarter/half column: 1, 2, 3, 4, OT, 2OT...
-function periodLabel(sport, i) {
-  var regular = (sport === "football" || sport === "wbb") ? 4 : 2;   // women's college games use 4 quarters
-  if (i < regular) return String(i + 1);
-  var ot = i - regular + 1;
-  return ot === 1 ? "OT" : ot + "OT";
-}
-
-function shortDate(iso) {
-  var d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  return d.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
-// ----- Light / dark theme -----
-var THEME_KEY = "hs-theme";
-var THEME_ICONS = { auto: "\u25D0", light: "\u2600", dark: "\u263E" };
-var THEME_LABELS = { auto: "Theme: automatic", light: "Theme: light", dark: "Theme: dark" };
-
-function getThemeMode() {
-  try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { return "auto"; }
-}
-
-function applyTheme(mode) {
-  var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  var resolved = mode === "auto" ? (prefersDark ? "dark" : "light") : mode;
-  document.documentElement.setAttribute("data-theme", resolved);
-
-  var button = $("theme-btn");
-  if (button) {
-    button.textContent = THEME_ICONS[mode];
-    button.setAttribute("aria-label", THEME_LABELS[mode]);
-    button.title = THEME_LABELS[mode];
-  }
-  var meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", resolved === "dark" ? "#000000" : "#121212");
-}
-
-function cycleTheme() {
-  var order = ["auto", "light", "dark"];
-  var next = order[(order.indexOf(getThemeMode()) + 1) % order.length];
-  try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
-  applyTheme(next);
-}
-
-// ----- Saved data (remembered on this device so repeat visits are fast) -----
-var STORE_PREFIX = "hs1:";
-
-function readStored(key, maxAgeMs) {
-  try {
-    var raw = localStorage.getItem(STORE_PREFIX + key);
-    if (!raw) return null;
-    var item = JSON.parse(raw);
-    if (!item || Date.now() - item.time > maxAgeMs) return null;
-    return item;
-  } catch (e) {
-    return null;
+    console.log("No saved Fan Talk data yet. A new file will be created.");
   }
 }
 
-function clearStored() {
-  try {
-    Object.keys(localStorage).forEach(function (k) {
-      if (k.indexOf(STORE_PREFIX) === 0) localStorage.removeItem(k);
-    });
-  } catch (e) {}
+function saveDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temp = DATA_FILE + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(db));
+  fs.renameSync(temp, DATA_FILE);
 }
 
-function writeStored(key, value) {
-  try {
-    localStorage.setItem(STORE_PREFIX + key, JSON.stringify({ time: Date.now(), value: value }));
-  } catch (e) {
-    clearStored();   // storage is full: start fresh
-  }
+loadDb();
+
+// ---------------------------------------------------------------------
+//  Chat filter: banned words, email addresses, phone numbers, links.
+//  Put your words in banned-words.txt (one per line), then restart.
+// ---------------------------------------------------------------------
+function squash(text) { return text.replace(/(.)\1+/g, "$1"); }   // "baaad" -> "bad"
+const LEET = { "@": "a", "4": "a", "0": "o", "1": "i", "3": "e", "$": "s", "5": "s", "7": "t", "!": "i" };
+
+let bannedWords = new Set();
+try {
+  bannedWords = new Set(
+    fs.readFileSync(WORDS_FILE, "utf8").split(/\r?\n/)
+      .map(function (line) { return line.trim().toLowerCase(); })
+      .filter(function (line) { return line && line[0] !== "#"; })
+      .map(squash)
+  );
+} catch (error) {
+  console.log("No banned-words.txt found (the word filter is off until you add one).");
 }
 
-// ----- Loading placeholders -----
-function skeletonCards(count) {
-  var card = '<div class="skeleton" style="height:112px"><div class="skel-line" style="width:35%"></div>' +
-    '<div class="skel-line" style="width:80%"></div><div class="skel-line" style="width:70%"></div></div>';
-  var html = "";
-  for (var i = 0; i < count; i++) html += card;
-  return '<div class="cards" aria-busy="true">' + html + "</div>";
-}
-
-function skeletonTeams() {
-  var html = "";
-  for (var i = 0; i < 8; i++) html += '<div class="skeleton" style="height:70px"></div>';
-  return '<div class="teams-grid" aria-busy="true">' + html + "</div>";
-}
-
-function skeletonStandings() {
-  var lines = "";
-  for (var i = 0; i < 7; i++) lines += '<div class="skel-line"></div>';
-  var block = '<div class="skeleton" style="margin-bottom:1.5rem"><div class="skel-line" style="width:30%;height:20px"></div>' + lines + "</div>";
-  return '<div aria-busy="true">' + block + block + "</div>";
-}
-
-function skelRows(cols, count) {
-  var row = '<tr><td colspan="' + cols + '"><div class="skel-line" style="margin:0.3rem 0"></div></td></tr>';
-  var html = "";
-  for (var i = 0; i < count; i++) html += row;
-  return html;
-}
-
-
-/* ---------- 3. SCORES DATA ---------- */
-var weekCache = {};
-
-// Converts one raw game. Returns null if no SWAC/MEAC team is involved.
-function convertEvent(event, sport, key) {
-  var comp = event.competitions && event.competitions[0];
-  if (!comp || !comp.competitors) return null;
-
-  var home = comp.competitors.find(function (c) { return c.homeAway === "home"; });
-  var away = comp.competitors.find(function (c) { return c.homeAway === "away"; });
-  if (!home || !away) return null;
-
-  var homeConf = detectConf(home.team);
-  var awayConf = detectConf(away.team);
-  if (!homeConf && !awayConf) return null;
-
-  var type = event.status.type;
-  var status = "scheduled";
-  if (type.state === "post") status = "final";
-  if (type.state === "in") status = "live";
-
-  var start = new Date(event.date);
-  var statusText = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  var typeName = (type.name || "") + " " + (type.shortDetail || "");
-  if (status !== "scheduled" || /postponed|canceled|cancelled|delayed/i.test(typeName)) {
-    statusText = type.shortDetail || statusText;
-  }
-
-  function side(c, conf) {
-    return {
-      name: c.team.location || c.team.displayName,
-      conf: conf,
-      record: (c.records && c.records[0] && c.records[0].summary) || "",
-      score: status === "scheduled" ? null : Number(scoreText(c.score))
-    };
-  }
-
-  return {
-    id: String(event.id),
-    dayKey: key,
-    startMs: start.getTime(),
-    status: status,
-    statusText: statusText,
-    isConference: Boolean(homeConf) && homeConf === awayConf,
-    home: side(home, homeConf),
-    away: side(away, awayConf)
-  };
-}
-
-// Loads all 7 days of a week (one request per day), with saving on this device
-async function loadWeek(sport, weekStart, force) {
-  var cacheKey = sport + "|" + dayKey(weekStart);
-  var maxAge = weekIsPast(weekStart) ? 43200000 : 90000;   // finished: 12 hours, current: 90 seconds
-
-  if (!force) {
-    var memory = weekCache[cacheKey];
-    if (memory && Date.now() - memory.loadedAt.getTime() < maxAge) return memory;
-
-    var saved = readStored("week|" + cacheKey, maxAge);
-    if (saved && saved.value && saved.value.games) {
-      var restored = { games: saved.value.games, source: "live", loadedAt: new Date(saved.time) };
-      weekCache[cacheKey] = restored;
-      return restored;
+// Returns a message to show the user, or "" when the text is fine
+function filterProblem(text, isUsername) {
+  const lower = text.toLowerCase();
+  const swapped = lower.replace(/[@04135$7!]/g, function (c) { return LEET[c]; });
+  const tokens = (lower + " " + swapped).split(/[^a-z]+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    if (bannedWords.has(squash(tokens[i]))) {
+      return isUsername ? "Please choose a different username." : "That word isn't allowed here.";
     }
   }
+  if (isUsername) return "";
+  if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text)) return "Please don't share email addresses.";
+  if (/\d{10,}/.test(text) || /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/.test(text)) {
+    return "Please don't share phone numbers.";
+  }
+  if (!ALLOW_LINKS && /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|co|gg|me|ly|tv|xyz|info|app|link)\b)/i.test(text)) {
+    return "Links aren't allowed in chat.";
+  }
+  return "";
+}
 
-  var days = weekDays(weekStart);
-  var results = await Promise.allSettled(days.map(function (day) {
-    var url = CONFIG.apiBase + leagueOf(sport) + "/scoreboard?groups=" + groupOf(sport) +
-              "&limit=500&dates=" + apiDate(day);
-    return fetchJson(url);
-  }));
+// ---------------------------------------------------------------------
+//  Small helpers
+// ---------------------------------------------------------------------
+function send(res, status, type, body, extra) {
+  const headers = { "Content-Type": type, "X-Content-Type-Options": "nosniff" };
+  if (extra) Object.assign(headers, extra);
+  res.writeHead(status, headers);
+  res.end(body);
+}
 
-  var games = [];
-  var seen = {};
-  var okCount = 0;
+function sendJson(res, status, obj, extra) {
+  const headers = { "Cache-Control": "no-store" };
+  if (extra) Object.assign(headers, extra);
+  send(res, status, "application/json; charset=utf-8", JSON.stringify(obj), headers);
+}
 
-  results.forEach(function (result, index) {
-    if (result.status !== "fulfilled") {
-      console.warn("A day failed to load:", result.reason);
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+// Reads a JSON request body (max 10 KB unless a bigger limit is given)
+function readJson(req, maxBytes) {
+  return new Promise(function (resolve, reject) {
+    if (!/application\/json/i.test(req.headers["content-type"] || "")) {
+      reject(httpError(415, "Unsupported request."));
       return;
     }
-    okCount++;
-    var key = dayKey(days[index]);
-    (result.value.events || []).forEach(function (event) {
-      if (seen[event.id]) return;
-      seen[event.id] = true;
-      var game = convertEvent(event, sport, key);
-      if (game) games.push(game);
+    const chunks = [];
+    let size = 0;
+    let tooBig = false;
+
+    req.on("data", function (chunk) {
+      if (tooBig) return;
+      size += chunk.length;
+      if (size > (maxBytes || 10000)) {
+        tooBig = true;
+        reject(httpError(413, "Request too large."));
+        return;
+      }
+      chunks.push(chunk);
     });
-  });
-
-  var data = { games: games, source: okCount > 0 ? "live" : "error", loadedAt: new Date() };
-
-  // Only remember the week if every day loaded
-  if (okCount === days.length) {
-    weekCache[cacheKey] = data;
-    writeStored("week|" + cacheKey, { games: games });
-  }
-  return data;
-}
-
-
-/* ---------- 4. TEAMS DATA ---------- */
-var teamsCache = {};
-var rawScheduleCache = {};
-var rosterCache = {};
-var statsCache = {};
-
-// Turns an image address from the data into one served by this site.
-// Only works when the page is served by server.js (it does the fetching).
-function imgSrc(href) {
-  if (!USE_SERVER || typeof href !== "string") return "";
-  try {
-    var u = new URL(href);
-    if (!/espncdn\.com$/i.test(u.hostname)) return "";
-    return "/api/img" + u.pathname + u.search;
-  } catch (error) { return ""; }
-}
-
-// keep=1 asks the server to save a copy of a roster photo; old=1 asks for the saved copy
-// (the picture from a player's time in the conference) when there is one.
-function flagImg(src, flag) {
-  if (!src) return src;
-  return src + (src.indexOf("?") === -1 ? "?" : "&") + flag + "=1";
-}
-
-function logoOf(team) {
-  var list = (team && team.logos) || [];
-  var pick = list.filter(function (l) { return l && l.href && (l.rel || []).indexOf("default") !== -1; })[0] || list[0];
-  return imgSrc((pick && pick.href) || (team && team.logo));
-}
-
-function initialsOf(name) {
-  var parts = String(name || "").replace(/[^A-Za-z' .-]/g, "").trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
-}
-
-// A picture that quietly disappears if it can't load
-document.addEventListener("error", function (event) {
-  var el = event.target;
-  if (el && el.tagName === "IMG" && el.hasAttribute("data-hide")) {
-    var holder = el.closest(".player-number");
-    if (holder) holder.classList.remove("has-photo");
-    if (el.id) el.hidden = true; else el.remove();
-  }
-}, true);
-
-function pickConferenceTeams(rawTeams) {
-  var seen = {};
-  var teams = [];
-  rawTeams.forEach(function (team) {
-    if (!team) return;
-    var conf = detectConf(team);
-    if (!conf || seen[team.id]) return;
-    seen[team.id] = true;
-    teams.push({
-      id: String(team.id),
-      name: team.location || team.displayName,
-      fullName: team.displayName,
-      conf: conf,
-      color: team.color || "",
-      logo: logoOf(team) || (team.id ? imgSrc("https://a.espncdn.com/i/teamlogos/ncaa/500/" + team.id + ".png") : "")
+    req.on("end", function () {
+      if (tooBig) return;
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch (error) {
+        reject(httpError(400, "Invalid request."));
+      }
     });
+    req.on("error", reject);
   });
-  return teams;
 }
 
-// Way 1 and 2: ask for a list of teams.
-async function tryTeamList(label, url, notes) {
+// Blocks requests that come from a different website
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
   try {
-    var json = await fetchJson(url);
-    var raw = json.sports[0].leagues[0].teams.map(function (item) { return item.team; });
-    var matched = pickConferenceTeams(raw);
-    notes.push(label + ": received " + raw.length + " teams, " + matched.length + " matched SWAC/MEAC.");
-    return matched;
+    return new URL(origin).host === ((TRUST_PROXY && req.headers["x-forwarded-host"]) || req.headers.host);
   } catch (error) {
-    notes.push(label + ": failed (" + error.message + ").");
-    return [];
+    return false;
   }
 }
 
-// Way 3: collect teams from game scoreboards instead of a team list
-async function discoverFromGames(sport, notes) {
-  var base = CONFIG.apiBase + leagueOf(sport) + "/scoreboard?groups=" + groupOf(sport) + "&limit=500";
-  var urls = [];
+// Rate limiting: returns true if "key" did more than "max" things in "windowMs"
+const hits = {};
+function limited(key, max, windowMs) {
+  const now = Date.now();
+  const list = (hits[key] || []).filter(function (t) { return now - t < windowMs; });
+  list.push(now);
+  hits[key] = list;
+  return list.length > max;
+}
 
-  // Football: one request per week of the season
-  if (sport === "football") {
-    for (var w = 0; w <= 15; w++) {
-      urls.push(base + "&week=" + w + "&seasontype=2");
-    }
-  }
-
-  // Plus the days around today
-  var today = new Date();
-  var from = sport === "football" ? -10 : -3;
-  for (var i = from; i <= 10; i++) {
-    urls.push(base + "&dates=" + apiDate(addDays(today, i)));
-  }
-
-  var results = await Promise.allSettled(urls.map(fetchJson));
-  var raw = [];
-  var worked = 0;
-
-  results.forEach(function (result) {
-    if (result.status !== "fulfilled") return;
-    worked++;
-    (result.value.events || []).forEach(function (event) {
-      var comp = event.competitions && event.competitions[0];
-      if (!comp || !comp.competitors) return;
-      comp.competitors.forEach(function (c) { raw.push(c.team); });
-    });
+setInterval(function () {
+  const cutoff = Date.now() - 3600000;
+  Object.keys(hits).forEach(function (key) {
+    const list = hits[key];
+    if (list.length === 0 || list[list.length - 1] < cutoff) delete hits[key];
   });
+}, 600000);
 
-  var matched = pickConferenceTeams(raw);
-  notes.push("Teams from game scoreboards: " + worked + " of " + urls.length +
-             " requests worked, " + matched.length + " matched SWAC/MEAC.");
-  return matched;
+// ---------------------------------------------------------------------
+//  Sessions and passwords
+// ---------------------------------------------------------------------
+function sha256(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
 }
 
-// Tries three ways, in order, and stops at the first one that finds teams
-async function loadTeams(sport, notes) {
-  if (teamsCache[sport]) return teamsCache[sport];
-
-  var saved = readStored("teams2|" + sport, 86400000);
-  if (saved && saved.value && saved.value.length > 0) {
-    teamsCache[sport] = saved.value;
-    return saved.value;
+function getCookie(req, name) {
+  const parts = (req.headers.cookie || "").split(";");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (part.indexOf(name + "=") === 0) return decodeURIComponent(part.slice(name.length + 1));
   }
-
-  var base = CONFIG.apiBase + leagueOf(sport) + "/teams";
-
-  var teams = await tryTeamList("Team list (filtered)", base + "?groups=" + groupOf(sport) + "&limit=500", notes);
-
-  if (teams.length === 0) {
-    teams = await tryTeamList("Team list (all teams)", base + "?limit=1000", notes);
-  }
-
-  if (teams.length === 0) {
-    teams = await discoverFromGames(sport, notes);
-  }
-
-  teams.sort(function (a, b) { return a.name.localeCompare(b.name); });
-  if (teams.length > 0) {
-    teamsCache[sport] = teams;
-    writeStored("teams2|" + sport, teams);
-  }
-  return teams;
+  return "";
 }
 
-// The built-in list, used for any team live data doesn't return
-function fallbackTeamList(sport) {
-  return CONFIG.fallbackTeams
-    .filter(function (t) { return !(sport === "football" && t.noFootball); })
-    .map(function (t) {
-      return {
-        id: "",
-        name: t.name,
-        fullName: t.name,
-        conf: t.conf,
-        color: "",
-        logo: t.espn ? imgSrc("https://a.espncdn.com/i/teamlogos/ncaa/500/" + t.espn + ".png") : "",
-        aliases: [t.name].concat(t.aliases || []),
-        fallback: true
-      };
-    })
-    .sort(function (a, b) { return a.name.localeCompare(b.name); });
+function currentUser(req) {
+  const token = getCookie(req, "session");
+  if (!token) return null;
+  const hash = sha256(token);
+  const session = db.sessions.find(function (s) { return s.tokenHash === hash && s.expires > Date.now(); });
+  if (!session) return null;
+  const found = db.users.find(function (u) { return u.id === session.userId; }) || null;
+  return found && !found.banned ? found : null;
 }
 
-// Does a live team match a built-in team?
-function sameTeam(liveTeam, builtIn) {
-  var names = [liveTeam.name, liveTeam.fullName].map(normalize);
-  return builtIn.aliases.some(function (alias) {
-    var a = normalize(alias);
-    return names.some(function (n) { return n === a || n.indexOf(a + " ") === 0; });
+function clientIp(req) {
+  if (TRUST_PROXY && req.headers["x-forwarded-for"]) {
+    return String(req.headers["x-forwarded-for"]).split(",")[0].trim();
+  }
+  return req.socket.remoteAddress || "unknown";
+}
+
+function createSession(userId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  db.sessions = db.sessions.filter(function (s) { return s.expires > Date.now(); });
+  db.sessions.push({
+    tokenHash: sha256(token),
+    userId: userId,
+    expires: Date.now() + SESSION_DAYS * 86400000
   });
+  return "session=" + token + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + SESSION_DAYS * 86400 +
+    (TRUST_PROXY ? "; Secure" : "");
 }
 
-// A team's raw schedule data. Remembered for 2 minutes and shared, so the
-// Teams page, the Standings page and the team lookup never repeat a request.
-async function fetchScheduleJson(sport, teamId, force, season, postseason) {
-  var key = sport + "|" + teamId + (season ? "|" + season : "") + (postseason ? "|post" : "");
-  var hit = rawScheduleCache[key];
-  if (!force && hit && Date.now() - hit.time < 120000) return hit.promise;
-
-  var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule" +
-    (season || postseason ? "?" + [season ? "season=" + encodeURIComponent(season) : "", postseason ? "seasontype=3" : ""].filter(Boolean).join("&") : ""));
-  rawScheduleCache[key] = { time: Date.now(), promise: promise };
-  promise.catch(function () {
-    if (rawScheduleCache[key] && rawScheduleCache[key].promise === promise) delete rawScheduleCache[key];
-  });
-  return promise;
+function isAdmin(user) {
+  return !!user && ADMIN_USERS.indexOf(user.usernameLower) !== -1;
 }
 
-// Teams found by reading schedules (remembered so each is only looked up once)
-var crawledIds = {};
-
-// Finds a team's ID by looking for it in the schedules of teams we already know
-async function findTeamInSchedules(team, knownTeams) {
-  var wanted = team.aliases.map(normalize);
-  var found = null;
-
-  // Check teams from the same conference first, since they play each other most
-  var pool = knownTeams.slice().sort(function (a, b) {
-    return (b.conf === team.conf ? 1 : 0) - (a.conf === team.conf ? 1 : 0);
-  }).slice(0, 16);
-
-  var results = await Promise.allSettled(pool.map(function (t) {
-    return fetchScheduleJson(state.sport, t.id, false);
-  }));
-
-  results.forEach(function (result) {
-    if (found || result.status !== "fulfilled") return;
-
-    (result.value.events || []).forEach(function (event) {
-      var comp = event.competitions && event.competitions[0];
-      if (found || !comp || !comp.competitors) return;
-
-      comp.competitors.forEach(function (c) {
-        var tm = c.team;
-        if (found || !tm || !tm.id) return;
-
-        // Exact name match only, so "Southern" doesn't match "Southern Utah"
-        var names = [tm.location, tm.shortDisplayName].map(normalize);
-        var match = names.some(function (n) { return wanted.indexOf(n) !== -1; });
-
-        if (match) {
-          found = {
-            id: String(tm.id),
-            name: tm.location || tm.displayName || team.name,
-            fullName: tm.displayName || team.name,
-            conf: team.conf,
-            color: tm.color || ""
-          };
-        }
-      });
-    });
-  });
-
-  return found;
-}
-
-// A built-in team has no ID yet. Look it up from live data when needed.
-async function resolveTeam(team) {
-  if (team.id) return team;
-  if (team.resolved) return team.resolved;
-
-  var key = state.sport + "|" + normalize(team.name);
-  if (crawledIds[key]) {
-    team.resolved = crawledIds[key];
-    return team.resolved;
-  }
-
-  // First try the live team list
-  var notes = [];
-  var list = await loadTeams(state.sport, notes);
-  var found = list.find(function (t) { return sameTeam(t, team); });
-
-  // Then try reading the schedules of known teams
-  if (!found && list.length > 0) {
-    found = await findTeamInSchedules(team, list);
-    if (found) crawledIds[key] = found;
-  }
-
-  if (!found) throw new Error("this team could not be found in the live data");
-  team.resolved = found;
-  return found;
-}
-
-function teamKey(team) {
-  return team.id || "fb:" + normalize(team.name);
-}
-
-// One schedule game, from the viewpoint of the chosen team
-function toScheduleGame(event, teamId) {
-  var comp = event.competitions && event.competitions[0];
-  if (!comp || !comp.competitors) return null;
-
-  var me = comp.competitors.find(function (c) { return String(c.team.id) === String(teamId); });
-  var opp = comp.competitors.find(function (c) { return String(c.team.id) !== String(teamId); });
-  if (!me || !opp) return null;
-
-  var statusObj = comp.status || event.status || {};
-  var type = statusObj.type || {};
-  var gameState = type.state || (type.completed ? "post" : "pre");
-
-  var status = "scheduled";
-  if (gameState === "post") status = "final";
-  if (gameState === "in") status = "live";
-
-  var myScore = scoreText(me.score);
-  var oppScore = scoreText(opp.score);
-
-  var result = "";
-  if (status === "final") {
-    if (me.winner === true) result = "W";
-    else if (me.winner === false) result = "L";
-    else if (myScore !== "" && oppScore !== "") result = Number(myScore) > Number(oppScore) ? "W" : "L";
-  }
-
-  var pf = myScore === "" ? 0 : Number(myScore);
-  var pa = oppScore === "" ? 0 : Number(oppScore);
-
+function publicUser(user) {
+  const blocked = (user.blocked || []).map(function (id) {
+    const u = db.users.find(function (x) { return x.id === id; });
+    return u ? u.username : "";
+  }).filter(Boolean);
   return {
-    id: String(event.id),
-    startMs: new Date(comp.date || event.date).getTime(),
-    timeValid: comp.timeValid !== false,
-    opponent: opp.team.location || opp.team.displayName || opp.team.shortDisplayName || "TBD",
-    oppConf: detectConf(opp.team),
-    homeAway: me.homeAway,
-    neutral: Boolean(comp.neutralSite),
-    status: status,
-    statusText: type.shortDetail || "",
-    result: result,
-    pf: isNaN(pf) ? 0 : pf,
-    pa: isNaN(pa) ? 0 : pa,
-    scoreLine: (myScore !== "" && oppScore !== "") ? myScore + "-" + oppScore : ""
+    username: user.username, favorites: user.favorites, blocked: blocked, admin: isAdmin(user),
+    email: user.emailVerified ? user.email : "", emailPending: user.pendingEmail || "",
+    needsEmail: !!(user.needsEmail && !user.emailVerified), emailRequired: !!user.needsEmail
   };
 }
 
-async function loadSchedule(sport, teamId, force, season) {
-  var json = await fetchScheduleJson(sport, teamId, force, season);
-  // The feed lists postseason games (bowls, playoffs, tournaments) separately, so ask for them too
-  var post = null;
-  try { post = await fetchScheduleJson(sport, teamId, force, season, true); } catch (e) { post = null; }
-  var seen = {};
-  var events = (json.events || []).concat((post && post.events) || []).filter(function (event) {
-    var id = String(event && event.id);
-    if (seen[id]) return false;
-    seen[id] = true;
+function requireAdmin(user) {
+  if (!user) throw httpError(401, "Please log in.");
+  if (!isAdmin(user)) throw httpError(403, "Admins only.");
+  return user;
+}
+
+// A one-time code that lets someone reset a forgotten password (no email needed)
+function makeRecoveryCode() {
+  return crypto.randomBytes(10).toString("hex").toUpperCase().match(/.{1,5}/g).join("-");
+}
+
+async function setRecovery(user) {
+  const code = makeRecoveryCode();
+  user.recSalt = crypto.randomBytes(16).toString("hex");
+  user.recHash = (await scrypt(code.replace(/-/g, ""), user.recSalt, 64)).toString("hex");
+  return code;
+}
+
+function requireUser(user) {
+  if (!user) throw httpError(401, "Please log in.");
+  return user;
+}
+
+// ---------------------------------------------------------------------
+//  Fan Talk routes
+// ---------------------------------------------------------------------
+async function signup(req, res, ip) {
+  if (limited("signup:" + ip, 5, 3600000)) {
+    throw httpError(429, "Too many sign-ups from this connection. Try again later.");
+  }
+
+  const body = await readJson(req);
+  const username = String(body.username || "").trim();
+  const password = String(body.password || "");
+
+  if (body.ageOk !== true) {
+    throw httpError(400, "Please confirm that you are 13 or older and agree to the chat rules.");
+  }
+  if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) {
+    throw httpError(400, "Usernames are 3 to 20 characters: letters, numbers and underscores only.");
+  }
+  if (RESERVED_NAMES.indexOf(username.toLowerCase()) !== -1) {
+    throw httpError(400, "That username is reserved.");
+  }
+  const badName = filterProblem(username, true);
+  if (badName) throw httpError(400, badName);
+  if (password.length < 8 || password.length > 100) {
+    throw httpError(400, "Passwords must be 8 to 100 characters.");
+  }
+
+  const signupEmail = fanSignupEmailCheck(body);
+  const lower = username.toLowerCase();
+  if (db.users.some(function (u) { return u.usernameLower === lower; })) {
+    throw httpError(409, "That username is taken.");
+  }
+
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = (await scrypt(password, salt, 64)).toString("hex");
+
+  // Check again, in case someone else signed up while we were hashing
+  if (db.users.some(function (u) { return u.usernameLower === lower; })) {
+    throw httpError(409, "That username is taken.");
+  }
+
+  const user = {
+    id: crypto.randomUUID(),
+    username: username,
+    usernameLower: lower,
+    salt: salt,
+    hash: hash,
+    favorites: [],
+    blocked: [],
+    banned: false,
+    created: new Date().toISOString()
+  };
+  const recoveryCode = await setRecovery(user);
+  if (signupEmail) await fanSignupEmailAttach(user, signupEmail);
+  db.users.push(user);
+
+  const cookie = createSession(user.id);
+  saveDb();
+  sendJson(res, 200, { user: publicUser(user), recoveryCode: recoveryCode }, { "Set-Cookie": cookie });
+}
+
+// Forgot your password? Use the recovery code you were shown at sign-up.
+async function recover(req, res, ip) {
+  if (limited("recover:" + ip, 10, 900000)) {
+    throw httpError(429, "Too many attempts. Please wait 15 minutes.");
+  }
+  const body = await readJson(req);
+  const lower = String(body.username || "").trim().toLowerCase();
+  const code = String(body.recoveryCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const password = String(body.newPassword || "");
+
+  if (password.length < 8 || password.length > 100) {
+    throw httpError(400, "Passwords must be 8 to 100 characters.");
+  }
+
+  if (limited("recover-id:" + lower, 10, 900000)) {
+    throw httpError(429, "Too many attempts for this account. Please wait 15 minutes.");
+  }
+  const user = findFanUser(lower);
+  const attempt = await scrypt(code, user && user.recSalt ? user.recSalt : "00000000000000000000000000000000", 64);
+  let ok = user && user.recHash && crypto.timingSafeEqual(attempt, Buffer.from(user.recHash, "hex"));
+  if (!ok && user) ok = fanResetCodeOk(user, code);
+  if (!ok) throw httpError(401, "That username or email and code don't match.");
+  if (user.banned) throw httpError(403, "This account has been suspended.");
+  fanClearReset(user);
+
+  user.salt = crypto.randomBytes(16).toString("hex");
+  user.hash = (await scrypt(password, user.salt, 64)).toString("hex");
+  const fresh = await setRecovery(user);                       // the old code stops working
+  db.sessions = db.sessions.filter(function (s) { return s.userId !== user.id; });
+
+  const cookie = createSession(user.id);
+  saveDb();
+  sendJson(res, 200, { user: publicUser(user), recoveryCode: fresh }, { "Set-Cookie": cookie });
+}
+
+async function login(req, res, ip) {
+  if (limited("login:" + ip, 10, 900000)) {
+    throw httpError(429, "Too many log-in attempts. Please wait 15 minutes.");
+  }
+
+  const body = await readJson(req);
+  const lower = String(body.username || "").trim().toLowerCase();
+  const password = String(body.password || "");
+
+  const user = findFanUser(lower);
+
+  // Always hash, so a missing username takes about as long as a wrong password
+  const salt = user ? user.salt : "00000000000000000000000000000000";
+  const attempt = await scrypt(password, salt, 64);
+  const ok = user && crypto.timingSafeEqual(attempt, Buffer.from(user.hash, "hex"));
+
+  if (!ok) throw httpError(401, "Incorrect username or password.");
+  if (user.banned) throw httpError(403, "This account has been suspended.");
+
+  // Accounts made before recovery codes existed get one the first time they log in
+  let recoveryCode;
+  if (!user.recHash) recoveryCode = await setRecovery(user);
+
+  const cookie = createSession(user.id);
+  saveDb();
+  sendJson(res, 200, { user: publicUser(user), recoveryCode: recoveryCode }, { "Set-Cookie": cookie });
+}
+
+function logout(req, res) {
+  const token = getCookie(req, "session");
+  if (token) {
+    const hash = sha256(token);
+    db.sessions = db.sessions.filter(function (s) { return s.tokenHash !== hash; });
+    saveDb();
+  }
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": "session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0" });
+}
+
+async function setFavorites(req, res, user) {
+  const body = await readJson(req);
+  const list = Array.isArray(body.teams) ? body.teams : [];
+  const ids = [];
+
+  list.forEach(function (id) {
+    if (typeof id === "string" && TEAMS.some(function (t) { return t.id === id; }) && ids.indexOf(id) === -1) {
+      ids.push(id);
+    }
+  });
+
+  if (ids.length > MAX_FAVORITES) {
+    throw httpError(400, "You can pick up to " + MAX_FAVORITES + " favorite teams.");
+  }
+
+  user.favorites = ids;
+  saveDb();
+  sendJson(res, 200, { user: publicUser(user) });
+}
+
+// How many different people reported each message
+function reportCounts() {
+  const counts = {};
+  db.reports.forEach(function (r) { counts[r.messageId] = (counts[r.messageId] || 0) + 1; });
+  return counts;
+}
+
+function toPublicMessage(message, viewer) {
+  const author = db.users.find(function (u) { return u.id === message.userId; });
+  return {
+    id: message.id,
+    text: message.text,
+    time: message.time,
+    username: author ? author.username : "deleted user",
+    favTeam: author && author.favorites.length > 0 ? teamName(author.favorites[0]) : "",
+    mine: message.userId === viewer.id
+  };
+}
+
+function getMessages(url, res, user) {
+  const room = url.searchParams.get("room");
+  if (!validRoom(room)) throw httpError(400, "Unknown room.");
+  const after = parseInt(url.searchParams.get("after"), 10) || 0;
+
+  const counts = reportCounts();
+  const blocked = user.blocked || [];
+  const visible = db.messages.filter(function (m) {
+    return m.room === room && (counts[m.id] || 0) < REPORTS_TO_HIDE && blocked.indexOf(m.userId) === -1;
+  });
+
+  const latest = visible.slice(-100);
+  const fresh = latest.filter(function (m) { return m.id > after; });
+
+  sendJson(res, 200, {
+    messages: fresh.map(function (m) { return toPublicMessage(m, user); }),
+    visibleIds: latest.map(function (m) { return m.id; })
+  });
+}
+
+async function postMessage(req, res, user) {
+  const body = await readJson(req);
+  const room = body.room;
+  if (!validRoom(room)) throw httpError(400, "Unknown room.");
+
+  if (limited("msg:" + user.id, 5, 10000)) {
+    throw httpError(429, "Slow down a little.");
+  }
+
+  let text = String(body.text || "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (text.length === 0) throw httpError(400, "Type a message first.");
+  if (text.length > MAX_MESSAGE_LENGTH) {
+    throw httpError(400, "Messages can be up to " + MAX_MESSAGE_LENGTH + " characters.");
+  }
+
+  const problem = filterProblem(text, false);
+  if (problem) throw httpError(400, problem);
+
+  // Block repeating the same message
+  const mine = db.messages.filter(function (m) { return m.userId === user.id; });
+  const lastMine = mine[mine.length - 1];
+  if (lastMine && lastMine.text === text && Date.now() - new Date(lastMine.time).getTime() < 30000) {
+    throw httpError(400, "Please don't repeat the same message.");
+  }
+
+  const message = {
+    id: db.nextMessageId++,
+    room: room,
+    userId: user.id,
+    text: text,
+    time: new Date().toISOString()
+  };
+  db.messages.push(message);
+
+  if (db.messages.length > MAX_STORED_MESSAGES) {
+    db.messages = db.messages.slice(-MAX_STORED_MESSAGES);
+  }
+
+  saveDb();
+  sendJson(res, 200, { message: toPublicMessage(message, user) });
+}
+
+async function deleteMessage(req, res, user) {
+  const body = await readJson(req);
+  const id = parseInt(body.id, 10);
+  const message = db.messages.find(function (m) { return m.id === id; });
+
+  if (!message || message.userId !== user.id) {
+    throw httpError(404, "Message not found.");
+  }
+
+  db.messages = db.messages.filter(function (m) { return m.id !== id; });
+  db.reports = db.reports.filter(function (r) { return r.messageId !== id; });
+  saveDb();
+  sendJson(res, 200, { ok: true });
+}
+
+async function reportMessage(req, res, user) {
+  const body = await readJson(req);
+  const id = parseInt(body.id, 10);
+  const message = db.messages.find(function (m) { return m.id === id; });
+
+  if (!message) throw httpError(404, "Message not found.");
+  if (message.userId === user.id) throw httpError(400, "You can't report your own message.");
+
+  const already = db.reports.some(function (r) { return r.messageId === id && r.userId === user.id; });
+  if (!already) {
+    db.reports.push({ messageId: id, userId: user.id, time: new Date().toISOString() });
+    saveDb();
+  }
+  sendJson(res, 200, { ok: true });
+}
+
+// Hide (or show again) one person's messages, for you only
+async function blockUser(req, res, user, shouldBlock) {
+  const body = await readJson(req);
+  const lower = String(body.username || "").trim().toLowerCase();
+  const target = db.users.find(function (u) { return u.usernameLower === lower; });
+  if (!target) throw httpError(404, "No such user.");
+  if (target.id === user.id) throw httpError(400, "You can't block yourself.");
+
+  user.blocked = (user.blocked || []).filter(function (id) { return id !== target.id; });
+  if (shouldBlock) user.blocked.push(target.id);
+  saveDb();
+  sendJson(res, 200, { user: publicUser(user) });
+}
+
+// ----- Admin tools (only for usernames listed in ADMIN_USERS) -----
+function adminOverview(res) {
+  const counts = reportCounts();
+  const reported = db.messages
+    .filter(function (m) { return counts[m.id]; })
+    .sort(function (a, b) { return counts[b.id] - counts[a.id] || b.id - a.id; })
+    .slice(0, 100)
+    .map(function (m) {
+      const author = db.users.find(function (u) { return u.id === m.userId; });
+      return {
+        id: m.id, room: m.room, user: author ? author.username : "deleted user", text: m.text,
+        time: m.time, reports: counts[m.id], hidden: counts[m.id] >= REPORTS_TO_HIDE
+      };
+    });
+  const users = db.users.slice().reverse().slice(0, 200).map(function (u) {
+    return { username: u.username, banned: !!u.banned, created: u.created, admin: isAdmin(u) };
+  });
+  sendJson(res, 200, { reported: reported, users: users });
+}
+
+async function adminAction(req, res, action) {
+  const body = await readJson(req);
+
+  if (action === "delete" || action === "dismiss") {
+    const id = parseInt(body.id, 10);
+    const message = db.messages.find(function (m) { return m.id === id; });
+    if (!message) throw httpError(404, "Message not found.");
+    db.reports = db.reports.filter(function (r) { return r.messageId !== id; });
+    if (action === "delete") db.messages = db.messages.filter(function (m) { return m.id !== id; });
+    saveDb();
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const target = db.users.find(function (u) {
+    return u.usernameLower === String(body.username || "").toLowerCase();
+  });
+  if (!target) throw httpError(404, "No such user.");
+
+  if (action === "ban") {
+    if (isAdmin(target)) throw httpError(400, "You can't suspend an admin.");
+    target.banned = true;
+    db.sessions = db.sessions.filter(function (s) { return s.userId !== target.id; });
+  } else if (action === "unban") {
+    target.banned = false;
+  } else if (action === "reset-password") {
+    const temp = crypto.randomBytes(6).toString("hex");
+    target.salt = crypto.randomBytes(16).toString("hex");
+    target.hash = (await scrypt(temp, target.salt, 64)).toString("hex");
+    db.sessions = db.sessions.filter(function (s) { return s.userId !== target.id; });
+    saveDb();
+    sendJson(res, 200, { temporaryPassword: temp });
+    return;
+  } else {
+    throw httpError(404, "Not found.");
+  }
+  saveDb();
+  sendJson(res, 200, { ok: true });
+}
+
+async function handleFan(req, res, url) {
+  const ip = clientIp(req);
+
+  if (req.method === "POST" && !sameOrigin(req)) {
+    throw httpError(403, "Blocked request.");
+  }
+
+  const user = currentUser(req);
+  const route = req.method + " " + url.pathname;
+
+  switch (route) {
+    case "GET /fan/teams":
+      return sendJson(res, 200, { teams: TEAMS, maxFavorites: MAX_FAVORITES, maxLength: MAX_MESSAGE_LENGTH });
+    case "GET /fan/me":
+      return sendJson(res, 200, { user: user ? publicUser(user) : null });
+    case "POST /fan/signup":
+      return signup(req, res, ip);
+    case "POST /fan/login":
+      return login(req, res, ip);
+    case "POST /fan/logout":
+      return logout(req, res);
+    case "POST /fan/favorites":
+      return setFavorites(req, res, requireUser(user));
+    case "GET /fan/messages":
+      return getMessages(url, res, requireUser(user));
+    case "POST /fan/messages":
+      return postMessage(req, res, requireEmailOk(requireUser(user)));
+    case "POST /fan/delete":
+      return deleteMessage(req, res, requireUser(user));
+    case "POST /fan/report":
+      return reportMessage(req, res, requireUser(user));
+    case "GET /fan/config":
+      return sendJson(res, 200, { contact: CONTACT_EMAIL, mail: mailReady });
+    case "POST /fan/recover":
+      return recover(req, res, ip);
+    case "POST /fan/forgot":
+      return fanForgot(req, res);
+    case "POST /fan/email/start":
+      return fanEmailStart(req, res, requireUser(user));
+    case "POST /fan/email/confirm":
+      return fanEmailConfirm(req, res, requireUser(user));
+    case "POST /fan/email/remove":
+      return fanEmailRemove(req, res, requireUser(user));
+    case "POST /fan/block":
+      return blockUser(req, res, requireUser(user), true);
+    case "POST /fan/unblock":
+      return blockUser(req, res, requireUser(user), false);
+    case "GET /fan/admin/overview":
+      requireAdmin(user);
+      return adminOverview(res);
+  }
+
+  if (req.method === "POST" && url.pathname.indexOf("/fan/admin/") === 0) {
+    requireAdmin(user);
+    return adminAction(req, res, url.pathname.slice("/fan/admin/".length));
+  }
+
+  throw httpError(404, "Not found.");
+}
+
+// ---------------------------------------------------------------------
+//  Recruiting: a locked area for verified players and coaches.
+//  It has its own accounts (email and password), separate from Fan Talk,
+//  and every account needs approval from an admin before it is active.
+//  Saved in recruit-data.json (separate from the Fan Talk data).
+//  Players and coaches only ever see each other through this area:
+//  email addresses and phone numbers are never shown, and messages that
+//  contain them are blocked.
+// ---------------------------------------------------------------------
+const RDATA_FILE = path.join(DATA_DIR, "recruit-data.json");
+let rdb = { accounts: [], sessions: [], apps: [], profiles: [], threads: [], messages: [], reports: [] };
+
+function loadRdb() {
+  try {
+    rdb = Object.assign(rdb, JSON.parse(fs.readFileSync(RDATA_FILE, "utf8")));
+  } catch (error) {
+    console.log("No saved recruiting data yet. A new file will be created.");
+  }
+}
+
+function saveRdb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temp = RDATA_FILE + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(rdb));
+  fs.renameSync(temp, RDATA_FILE);
+}
+
+loadRdb();
+
+const SPORTS = { football: "Football", mbb: "Men's basketball", wbb: "Women's basketball" };
+const POSITIONS = {
+  football: ["QB", "RB", "WR", "TE", "OL", "DL", "LB", "DB", "K", "P", "ATH"],
+  mbb: ["PG", "SG", "SF", "PF", "C", "G", "F"],
+  wbb: ["PG", "SG", "SF", "PF", "C", "G", "F"]
+};
+const MEASURABLES = {
+  football: { forty: [3.8, 7, "40-yard dash (sec)"], vertical: [10, 60, "Vertical (in)"], bench: [50, 600, "Bench (lbs)"], squat: [50, 900, "Squat (lbs)"] },
+  mbb: { wingspan: [60, 100, "Wingspan (in)"], vertical: [10, 60, "Vertical (in)"], sprint: [2, 6, "3/4 court sprint (sec)"] },
+  wbb: { wingspan: [55, 95, "Wingspan (in)"], vertical: [8, 50, "Vertical (in)"], sprint: [2, 6, "3/4 court sprint (sec)"] }
+};
+const VIDEO_HOSTS = ["youtube.com", "youtu.be", "hudl.com", "vimeo.com"];
+const MAX_THREAD_MESSAGES = 300;
+
+function rid() { return crypto.randomBytes(6).toString("hex"); }
+
+// Plain text only: no angle brackets or control characters
+function clean(value, max) {
+  return String(value == null ? "" : value)
+    .replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function need(value, min, max, label) {
+  const text = clean(value, max);
+  if (text.length < min) throw httpError(400, label + " is required.");
+  return text;
+}
+
+function num(value, min, max, label, decimals) {
+  if (value === "" || value === null || value === undefined) return null;
+  const n = Number(value);
+  if (!isFinite(n) || n < min || n > max) throw httpError(400, label + " must be between " + min + " and " + max + ".");
+  const p = Math.pow(10, decimals || 0);
+  return Math.round(n * p) / p;
+}
+
+function httpsUrl(value, hosts, label) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  let u;
+  try { u = new URL(text); } catch (e) { throw httpError(400, label + " must be a full web address starting with https://"); }
+  if (u.protocol !== "https:") throw httpError(400, label + " must start with https://");
+  if (hosts) {
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (!hosts.some(function (h) { return host === h || host.endsWith("." + h); })) {
+      throw httpError(400, label + " must be a link from " + hosts.join(", ") + ".");
+    }
+  }
+  return u.href.slice(0, 300);
+}
+
+function checkText(text) {
+  const problem = text ? filterProblem(text, false) : "";
+  if (problem) throw httpError(400, problem);
+}
+
+function ageFrom(birthDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(birthDate || ""));
+  if (!m) throw httpError(400, "Please enter a valid date of birth.");
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const check = new Date(Date.UTC(y, mo - 1, d));
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
+    throw httpError(400, "Please enter a valid date of birth.");
+  }
+  const now = new Date();
+  let age = now.getUTCFullYear() - y;
+  if (now.getUTCMonth() + 1 < mo || (now.getUTCMonth() + 1 === mo && now.getUTCDate() < d)) age--;
+  if (age < 13) throw httpError(403, "Players must be 13 or older to use recruiting.");
+  if (age > 45) throw httpError(400, "Please check the date of birth.");
+  return { age: age, year: y };
+}
+
+// ----- Email (Brevo) -----
+// Optional. Without MAIL_API_KEY and MAIL_FROM nothing is sent and everything else still works.
+const MAIL_KEY = process.env.MAIL_API_KEY || "";
+const MAIL_FROM = process.env.MAIL_FROM || "";
+const MAIL_NAME = process.env.MAIL_NAME || "HBCU Surge";
+const SITE_URL = (process.env.SITE_URL || "").replace(/\/+$/, "");
+const NOTIFY_TO = process.env.ADMIN_NOTIFY || process.env.CONTACT_EMAIL || "";
+const mailReady = !!(MAIL_KEY && MAIL_FROM);
+
+async function sendMail(to, subject, text) {
+  if (!mailReady || !to) return false;
+  try {
+    const r = await fetch(process.env.MAIL_API_URL || "https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": MAIL_KEY, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ sender: { email: MAIL_FROM, name: MAIL_NAME }, to: [{ email: to }], subject: subject, textContent: text })
+    });
+    if (!r.ok) {
+      console.log("Email was not sent (Brevo said " + r.status + "): " + (await r.text()).slice(0, 200));
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.log("Email was not sent: " + error.message);
+    return false;
+  }
+}
+
+function emailFooter() {
+  return "\n\n" + (SITE_URL ? "Open the Recruiting page: " + SITE_URL + "/recruiting\n" : "") + "HBCU Surge";
+}
+
+// ----- Fan Talk: optional email for password resets -----
+// The email only counts once the owner types back a code we sent to it.
+function shortCode() {
+  const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(8);
+  let code = "";
+  for (let i = 0; i < 8; i++) code += letters[bytes[i] % letters.length];
+  return code;
+}
+
+function sameHash(a, b) {
+  return typeof a === "string" && typeof b === "string" && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+// Used by sign-in recovery: a username, or a confirmed email address
+function findFanUser(identifier) {
+  const id = String(identifier || "").trim().toLowerCase();
+  if (id.indexOf("@") !== -1) {
+    return db.users.find(function (u) { return u.emailVerified && u.email === id; });
+  }
+  return db.users.find(function (u) { return u.usernameLower === id; });
+}
+
+// True when the code is a valid emailed reset code for this account
+function fanResetCodeOk(user, code) {
+  if (!user || !user.resetHash || !(user.resetExp > Date.now())) return false;
+  return sameHash(sha256(user.resetSalt + code), user.resetHash);
+}
+
+function fanClearReset(user) {
+  user.resetHash = ""; user.resetSalt = ""; user.resetExp = 0;
+}
+
+// Sign-up needs an email whenever email sending is set up
+function fanSignupEmailCheck(body) {
+  if (!mailReady) return "";
+  const email = cleanEmail(body.email);
+  if (db.users.some(function (u) { return u.emailVerified && u.email === email; })) {
+    throw httpError(409, "That email already has an account. Log in, or use Forgot to reset your password.");
+  }
+  return email;
+}
+
+async function fanSignupEmailAttach(user, email) {
+  const code = shortCode();
+  user.needsEmail = true;
+  user.pendingEmail = email;
+  user.pendingSalt = crypto.randomBytes(8).toString("hex");
+  user.pendingHash = sha256(user.pendingSalt + code);
+  user.pendingExp = Date.now() + 30 * 60000;
+  sendMail(email, "Confirm your email for HBCU Surge Fan Talk",
+    "Welcome to Fan Talk. Your code to confirm this email is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on Fan Talk to start posting.\n\nIf you didn't sign up, ignore this email." + emailFooter().replace("/recruiting", "/fan-talk").replace("Recruiting page", "Fan Talk page"));
+}
+
+// New accounts must confirm their email before they can post
+function requireEmailOk(user) {
+  if (user.needsEmail && !user.emailVerified) throw httpError(403, "Please confirm your email first. Check your inbox for the code, then enter it under \"Email for password resets\".");
+  return user;
+}
+
+async function fanEmailStart(req, res, user) {
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet.");
+  if (limited("femail:" + user.id, 5, 3600000)) throw httpError(429, "Too many tries. Please try again in an hour.");
+  const b = await readJson(req);
+  const email = cleanEmail(b.email);
+  const taken = db.users.some(function (u) { return u.id !== user.id && u.emailVerified && u.email === email; });
+  user.pendingEmail = email;
+  user.pendingSalt = crypto.randomBytes(8).toString("hex");
+  const code = shortCode();
+  user.pendingHash = sha256(user.pendingSalt + code);
+  user.pendingExp = Date.now() + 30 * 60000;
+  saveDb();
+  // Same answer either way, so this can't be used to find out who uses which email
+  if (!taken && !limited("femail-e:" + email, 3, 3600000)) {
+    await sendMail(email, "Confirm your email for HBCU Surge Fan Talk",
+      "Your code to confirm this email on Fan Talk is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it in your Fan Talk account.\n\nIf you didn't ask for this, ignore this email." + emailFooter().replace("/recruiting", "/fan-talk").replace("Recruiting page", "Fan Talk page"));
+  }
+  sendJson(res, 200, { ok: true, user: publicUser(user) });
+}
+
+async function fanEmailConfirm(req, res, user) {
+  if (limited("fconfirm:" + user.id, 10, 900000)) throw httpError(429, "Too many tries. Please wait 15 minutes.");
+  const b = await readJson(req);
+  const code = String(b.code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (!user.pendingEmail || !(user.pendingExp > Date.now()) || !sameHash(sha256(user.pendingSalt + code), user.pendingHash)) {
+    throw httpError(400, "That code isn't right, or it has expired. Ask for a new one.");
+  }
+  if (db.users.some(function (u) { return u.id !== user.id && u.emailVerified && u.email === user.pendingEmail; })) {
+    throw httpError(400, "That email can't be used. Try another.");
+  }
+  user.email = user.pendingEmail;
+  user.emailVerified = true;
+  user.pendingEmail = ""; user.pendingHash = ""; user.pendingSalt = ""; user.pendingExp = 0;
+  saveDb();
+  sendJson(res, 200, { ok: true, user: publicUser(user) });
+}
+
+async function fanEmailRemove(req, res, user) {
+  const b = await readJson(req);
+  if (b.cancel === true) {
+    user.pendingEmail = ""; user.pendingHash = ""; user.pendingSalt = ""; user.pendingExp = 0;
+    saveDb();
+    return sendJson(res, 200, { ok: true, user: publicUser(user) });
+  }
+  const attempt = await scrypt(String(b.password || ""), user.salt, 64);
+  if (!crypto.timingSafeEqual(attempt, Buffer.from(user.hash, "hex"))) throw httpError(401, "That password isn't right.");
+  if (user.needsEmail) throw httpError(400, "An email is required for your account. You can't remove it.");
+  user.email = ""; user.emailVerified = false;
+  user.pendingEmail = ""; user.pendingHash = ""; user.pendingSalt = ""; user.pendingExp = 0;
+  fanClearReset(user);
+  saveDb();
+  sendJson(res, 200, { ok: true, user: publicUser(user) });
+}
+
+// "Email me a code" on the Fan Talk forgot-password form. Always answers the same way.
+async function fanForgot(req, res) {
+  const ip = clientIp(req);
+  if (limited("ffg:" + ip, 5, 3600000)) throw httpError(429, "Too many requests. Please try again in an hour.");
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet. Use your recovery code instead.");
+  const b = await readJson(req);
+  const id = String(b.username || "").trim().toLowerCase();
+  if (!id || limited("ffg-e:" + id, 3, 3600000)) return sendJson(res, 200, { ok: true });
+  const user = findFanUser(id);
+  if (user && user.emailVerified && !user.banned) {
+    const code = shortCode();
+    user.resetSalt = crypto.randomBytes(8).toString("hex");
+    user.resetHash = sha256(user.resetSalt + code);
+    user.resetExp = Date.now() + 30 * 60000;
+    saveDb();
+    await sendMail(user.email, "Your HBCU Surge Fan Talk reset code",
+      "Your code to reset your Fan Talk password is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on the Fan Talk page where it asks for a recovery code.\n\nIf you didn't ask for this, ignore this email. Your password has not changed." + emailFooter().replace("/recruiting", "/fan-talk").replace("Recruiting page", "Fan Talk page"));
+  }
+  sendJson(res, 200, { ok: true });
+}
+
+// ----- Recruiting accounts (separate from Fan Talk) -----
+const RCOOKIE = "rsession";
+
+function currentRecruitUser(req) {
+  const token = getCookie(req, RCOOKIE);
+  if (!token) return null;
+  const hash = sha256(token);
+  const s = rdb.sessions.find(function (x) { return x.tokenHash === hash && x.expires > Date.now(); });
+  if (!s) return null;
+  const a = rdb.accounts.find(function (x) { return x.id === s.accountId; }) || null;
+  return a && !a.banned ? a : null;
+}
+
+function startRecruitSession(accountId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  rdb.sessions = rdb.sessions.filter(function (s) { return s.expires > Date.now(); });
+  rdb.sessions.push({ tokenHash: sha256(token), accountId: accountId, expires: Date.now() + SESSION_DAYS * 86400000 });
+  return RCOOKIE + "=" + token + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + SESSION_DAYS * 86400 + (TRUST_PROXY ? "; Secure" : "");
+}
+
+const RCOOKIE_CLEAR = RCOOKIE + "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+
+function cleanEmail(v) {
+  const e = String(v || "").trim().toLowerCase();
+  if (e.length > 120 || !/^[^\s@,;<>()"]+@[^\s@,;<>()"]+\.[a-z]{2,}$/.test(e)) throw httpError(400, "Please enter a valid email address.");
+  return e;
+}
+
+function cleanPassword(v) {
+  const p = String(v || "");
+  if (p.length < 8 || p.length > 100) throw httpError(400, "Passwords must be 8 to 100 characters.");
+  return p;
+}
+
+async function newRecovery(acct) {
+  const code = makeRecoveryCode();
+  acct.recSalt = crypto.randomBytes(16).toString("hex");
+  acct.recHash = (await scrypt(code.replace(/-/g, ""), acct.recSalt, 64)).toString("hex");
+  return code;
+}
+
+async function recruitRegister(req, res) {
+  const ip = clientIp(req);
+  if (limited("rreg:" + ip, 5, 3600000)) throw httpError(429, "Too many sign-ups from this connection. Please try again later.");
+  const b = await readJson(req);
+  const email = cleanEmail(b.email);
+  const password = cleanPassword(b.password);
+  if (b.ageOk !== true) throw httpError(400, "Please confirm that you are 13 or older and agree to the recruiting rules.");
+  if (rdb.accounts.some(function (a) { return a.email === email; })) throw httpError(409, "That email already has an account. Try logging in.");
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = (await scrypt(password, salt, 64)).toString("hex");
+  if (rdb.accounts.some(function (a) { return a.email === email; })) throw httpError(409, "That email already has an account. Try logging in.");
+  const acct = { id: rid(), email: email, salt: salt, hash: hash, banned: false, created: Date.now() };
+  const code = await newRecovery(acct);
+  rdb.accounts.push(acct);
+  const cookie = startRecruitSession(acct.id);
+  saveRdb();
+  sendJson(res, 200, { ok: true, recoveryCode: code }, { "Set-Cookie": cookie });
+}
+
+async function recruitLogin(req, res) {
+  const ip = clientIp(req);
+  if (limited("rlog:" + ip, 10, 900000)) throw httpError(429, "Too many log-in attempts. Please wait 15 minutes.");
+  const b = await readJson(req);
+  const email = String(b.email || "").trim().toLowerCase();
+  if (limited("rlog-e:" + email, 10, 900000)) throw httpError(429, "Too many log-in attempts for this account. Please wait 15 minutes.");
+  const password = String(b.password || "");
+  const acct = rdb.accounts.find(function (a) { return a.email === email; });
+  const attempt = await scrypt(password, acct ? acct.salt : "00000000000000000000000000000000", 64);
+  const ok = acct && crypto.timingSafeEqual(attempt, Buffer.from(acct.hash, "hex"));
+  if (!ok) throw httpError(401, "Incorrect email or password.");
+  if (acct.banned) throw httpError(403, "This account has been suspended.");
+  const cookie = startRecruitSession(acct.id);
+  saveRdb();
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": cookie });
+}
+
+function recruitLogout(req, res) {
+  const token = getCookie(req, RCOOKIE);
+  if (token) {
+    const hash = sha256(token);
+    rdb.sessions = rdb.sessions.filter(function (s) { return s.tokenHash !== hash; });
+    saveRdb();
+  }
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": RCOOKIE_CLEAR });
+}
+
+async function recruitRecover(req, res) {
+  const ip = clientIp(req);
+  if (limited("rrec:" + ip, 10, 900000)) throw httpError(429, "Too many attempts. Please wait 15 minutes.");
+  const b = await readJson(req);
+  const email = String(b.email || "").trim().toLowerCase();
+  const code = String(b.recoveryCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const password = cleanPassword(b.newPassword);
+  if (limited("rrec-e:" + email, 10, 900000)) throw httpError(429, "Too many attempts for this account. Please wait 15 minutes.");
+  const acct = rdb.accounts.find(function (a) { return a.email === email; });
+  const attempt = await scrypt(code, acct && acct.recSalt ? acct.recSalt : "00000000000000000000000000000000", 64);
+  let ok = acct && acct.recHash && crypto.timingSafeEqual(attempt, Buffer.from(acct.recHash, "hex"));
+  // ...or the short code that was emailed (good for 30 minutes)
+  if (!ok && acct && acct.resetHash && acct.resetExp > Date.now()) {
+    const tryHash = sha256(acct.resetSalt + code);
+    ok = tryHash.length === acct.resetHash.length && crypto.timingSafeEqual(Buffer.from(tryHash), Buffer.from(acct.resetHash));
+  }
+  if (!ok) throw httpError(401, "That email and code don't match.");
+  if (acct.banned) throw httpError(403, "This account has been suspended.");
+  acct.resetHash = ""; acct.resetSalt = ""; acct.resetExp = 0;
+  acct.salt = crypto.randomBytes(16).toString("hex");
+  acct.hash = (await scrypt(password, acct.salt, 64)).toString("hex");
+  const fresh = await newRecovery(acct);
+  rdb.sessions = rdb.sessions.filter(function (s) { return s.accountId !== acct.id; });
+  const cookie = startRecruitSession(acct.id);
+  saveRdb();
+  sendJson(res, 200, { ok: true, recoveryCode: fresh }, { "Set-Cookie": cookie });
+}
+
+// "Email me a code" for a forgotten password. Always answers the same way, so it can't be used to find out who has an account.
+async function recruitForgot(req, res) {
+  const ip = clientIp(req);
+  if (limited("rfg:" + ip, 5, 3600000)) throw httpError(429, "Too many requests. Please try again in an hour.");
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet. Use your recovery code instead.");
+  const b = await readJson(req);
+  const email = String(b.email || "").trim().toLowerCase();
+  const generic = { ok: true };
+  if (!email || limited("rfg-e:" + email, 3, 3600000)) return sendJson(res, 200, generic);
+  const acct = rdb.accounts.find(function (a) { return a.email === email; });
+  if (acct && !acct.banned) {
+    const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let code = "";
+    const bytes = crypto.randomBytes(8);
+    for (let i = 0; i < 8; i++) code += letters[bytes[i] % letters.length];
+    acct.resetSalt = crypto.randomBytes(8).toString("hex");
+    acct.resetHash = sha256(acct.resetSalt + code);
+    acct.resetExp = Date.now() + 30 * 60000;
+    saveRdb();
+    await sendMail(acct.email, "Your HBCU Surge reset code",
+      "Your code to reset your Recruiting password is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on the Recruiting page where it asks for a recovery code.\n\nIf you didn't ask for this, you can ignore this email. Your password has not changed." + emailFooter());
+  }
+  sendJson(res, 200, generic);
+}
+
+async function recruitChangePassword(req, res, user) {
+  if (limited("rchg:" + user.id, 10, 900000)) throw httpError(429, "Too many attempts. Please wait 15 minutes.");
+  const b = await readJson(req);
+  const attempt = await scrypt(String(b.password || ""), user.salt, 64);
+  if (!crypto.timingSafeEqual(attempt, Buffer.from(user.hash, "hex"))) throw httpError(401, "Your current password is not right.");
+  const next = cleanPassword(b.newPassword);
+  user.salt = crypto.randomBytes(16).toString("hex");
+  user.hash = (await scrypt(next, user.salt, 64)).toString("hex");
+  const keep = sha256(getCookie(req, RCOOKIE));
+  rdb.sessions = rdb.sessions.filter(function (s) { return s.accountId !== user.id || s.tokenHash === keep; });
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
+function accountEmail(userId) {
+  const a = rdb.accounts.find(function (x) { return x.id === userId; });
+  return a ? a.email : "(removed)";
+}
+
+function getApp(user) {
+  return rdb.apps.find(function (a) { return a.userId === user.id; }) || null;
+}
+
+function appById(id) {
+  return rdb.apps.find(function (a) { return a.id === id; }) || null;
+}
+
+function requireApproved(user, role) {
+  const app = getApp(user);
+  if (!app) throw httpError(403, "Request access first.");
+  if (app.status === "pending") throw httpError(403, "Your request is still being reviewed.");
+  if (app.status === "rejected") throw httpError(403, "Your request was not approved.");
+  if (app.status === "suspended") throw httpError(403, "This recruiting account is suspended.");
+  if (role && app.role !== role) throw httpError(403, "That isn't available for your account type.");
+  return app;
+}
+
+function teamOf(app) { return app.role === "coach" ? teamName(app.teamId) : ""; }
+
+// What a person sees about their own request
+function myApp(app) {
+  return {
+    id: app.id, role: app.role, status: app.status, note: app.status === "rejected" ? app.note || "" : "",
+    fullName: app.fullName, minor: !!app.minor, sport: app.sport || "", sports: app.sports || [],
+    teamId: app.teamId || "", teamName: teamOf(app), title: app.title || "", level: app.level || ""
+  };
+}
+
+function ensureProfile(app) {
+  let p = rdb.profiles.find(function (x) { return x.userId === app.userId; });
+  if (!p) {
+    p = {
+      id: rid(), userId: app.userId, active: false, allowMessages: false, sport: app.sport, gradYear: app.gradYear,
+      hsSchool: app.hsSchool, city: app.city, state: app.state, position: "", position2: "", height: null,
+      weight: null, club: "", gpa: null, sat: null, act: null, major: "", measurables: {}, stats: [],
+      highlightUrl: "", bio: "", status: "open", committedTo: "", offers: [], updated: Date.now()
+    };
+    rdb.profiles.push(p);
+  }
+  return p;
+}
+
+function completeness(p) {
+  const checks = [p.position, p.height, p.weight, p.gpa !== null, p.highlightUrl, p.bio,
+    Object.keys(p.measurables || {}).length > 0, (p.stats || []).length > 0, p.major, p.sat || p.act];
+  return Math.round(checks.filter(Boolean).length / checks.length * 100);
+}
+
+function summaryOf(p, app) {
+  return {
+    id: p.id, name: app.fullName, sport: p.sport, position: p.position, gradYear: p.gradYear,
+    height: p.height, weight: p.weight, hsSchool: p.hsSchool, city: p.city, state: p.state, gpa: p.gpa,
+    status: p.status, minor: !!app.minor, level: app.level, allowMessages: !!p.allowMessages,
+    complete: completeness(p), updated: p.updated
+  };
+}
+
+function fullProfile(p, app) {
+  const s = summaryOf(p, app);
+  s.position2 = p.position2; s.club = p.club; s.sat = p.sat; s.act = p.act; s.major = p.major;
+  s.measurables = p.measurables; s.stats = p.stats; s.highlightUrl = p.highlightUrl; s.bio = p.bio;
+  s.committedTo = p.committedTo; s.offers = p.offers; s.active = !!p.active;
+  return s;
+}
+
+// ----- Requests for access -----
+async function recruitApply(req, res, user) {
+  if (limited("rapply:" + user.id, 6, 86400000)) throw httpError(429, "Too many tries today. Please try again tomorrow.");
+  const existing = getApp(user);
+  if (existing && existing.status !== "rejected") throw httpError(409, "You already have a request.");
+
+  const body = await readJson(req, 20000);
+  if (body.agree !== true) throw httpError(400, "Please read and agree to the recruiting terms.");
+  const app = { id: rid(), userId: user.id, role: body.role, status: "pending", created: Date.now(), note: "" };
+
+  if (body.role === "coach") {
+    app.fullName = need(body.fullName, 2, 60, "Your name");
+    if (!TEAMS.some(function (t) { return t.id === body.teamId; })) throw httpError(400, "Please choose your school.");
+    app.teamId = body.teamId;
+    app.title = need(body.title, 2, 60, "Your job title");
+    app.sports = (Array.isArray(body.sports) ? body.sports : []).filter(function (s) { return SPORTS[s]; });
+    if (app.sports.length === 0) throw httpError(400, "Choose at least one sport you recruit for.");
+    app.staffUrl = httpsUrl(body.staffUrl, null, "The staff page link");
+    if (!app.staffUrl) throw httpError(400, "The staff page link is required so we can verify you.");
+    app.schoolEmail = clean(body.schoolEmail, 100).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.edu$/.test(app.schoolEmail)) throw httpError(400, "Please enter your school email (it must end in .edu).");
+  } else if (body.role === "player") {
+    app.fullName = need(body.fullName, 2, 60, "Your name");
+    const age = ageFrom(body.birthDate);
+    app.minor = age.age < 18;
+    app.birthYear = age.year;
+    app.level = body.level === "transfer" ? "transfer" : "highschool";
+    if (!SPORTS[body.sport]) throw httpError(400, "Please choose your sport.");
+    app.sport = body.sport;
+    app.gradYear = num(body.gradYear, 2026, 2032, "Class year", 0);
+    if (app.gradYear === null) throw httpError(400, "Class year is required.");
+    app.hsSchool = need(body.hsSchool, 2, 80, "Your school");
+    app.city = need(body.city, 2, 50, "Your city");
+    app.state = String(body.state || "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(app.state)) throw httpError(400, "Use the two-letter state, like MS.");
+    app.refName = need(body.refName, 2, 60, "The coach or school contact's name");
+    app.refContact = need(body.refContact, 5, 120, "The coach or school contact's email or phone");
+    if (app.minor) {
+      const g = body.guardian || {};
+      app.guardian = {
+        name: need(g.name, 2, 60, "Parent or guardian name"),
+        relationship: need(g.relationship, 2, 30, "Relationship"),
+        email: clean(g.email, 100).toLowerCase(),
+        phone: need(g.phone, 7, 20, "Parent or guardian phone")
+      };
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(app.guardian.email)) throw httpError(400, "Please enter the parent or guardian's email.");
+      if (g.consent !== true) throw httpError(400, "A parent or guardian must agree before a player under 18 can join.");
+    }
+  } else {
+    throw httpError(400, "Choose player or coach.");
+  }
+
+  if (existing) rdb.apps = rdb.apps.filter(function (a) { return a !== existing; });
+  rdb.apps.push(app);
+  saveRdb();
+  const waiting = rdb.apps.filter(function (a) { return a.status === "pending"; }).length;
+  sendMail(NOTIFY_TO, "New recruiting request (" + waiting + " waiting)",
+    "A new " + app.role + " asked for recruiting access. " + waiting + (waiting === 1 ? " request is" : " requests are") + " waiting for review.\n\nOpen the admin page to review it" + (SITE_URL ? ": " + SITE_URL + "/admin" : ".") + "\n\nThis email has no personal details on purpose.");
+  sendJson(res, 200, { app: myApp(app) });
+}
+
+function recruitMe(res, user) {
+  const app = getApp(user);
+  const out = { email: user.email, app: app ? myApp(app) : null };
+  if (app && app.status === "approved") {
+    if (app.role === "player") {
+      const p = ensureProfile(app);
+      saveRdb();
+      out.profile = fullProfile(p, app);
+      out.positions = POSITIONS[p.sport];
+      out.measurables = MEASURABLES[p.sport];
+    }
+    out.unread = rdb.threads.reduce(function (sum, t) {
+      if (app.role === "coach" && t.coachId === user.id) return sum + (t.coachUnread || 0);
+      if (app.role === "player" && t.playerId === user.id) return sum + (t.playerUnread || 0);
+      return sum;
+    }, 0);
+  }
+  sendJson(res, 200, out);
+}
+
+// ----- Player profile -----
+async function saveProfile(req, res, user) {
+  const app = requireApproved(user, "player");
+  const p = ensureProfile(app);
+  const b = await readJson(req, 20000);
+
+  const position = clean(b.position, 4);
+  if (position && POSITIONS[p.sport].indexOf(position) === -1) throw httpError(400, "Choose a position from the list.");
+  const position2 = clean(b.position2, 4);
+  if (position2 && POSITIONS[p.sport].indexOf(position2) === -1) throw httpError(400, "Choose a second position from the list.");
+
+  const next = {
+    position: position, position2: position2,
+    height: num(b.height, 48, 96, "Height", 0), weight: num(b.weight, 80, 450, "Weight", 0),
+    club: clean(b.club, 60), gpa: num(b.gpa, 0, 4.5, "GPA", 2),
+    sat: num(b.sat, 400, 1600, "SAT", 0), act: num(b.act, 1, 36, "ACT", 0),
+    major: clean(b.major, 60), highlightUrl: httpsUrl(b.highlightUrl, VIDEO_HOSTS, "The highlight video link"),
+    bio: clean(b.bio, 600), committedTo: clean(b.committedTo, 60)
+  };
+  next.status = ["open", "committed", "signed"].indexOf(b.status) !== -1 ? b.status : "open";
+  if (next.status === "open") next.committedTo = "";
+
+  next.measurables = {};
+  const spec = MEASURABLES[p.sport];
+  Object.keys(spec).forEach(function (key) {
+    const v = num((b.measurables || {})[key], spec[key][0], spec[key][1], spec[key][2], 2);
+    if (v !== null) next.measurables[key] = v;
+  });
+
+  next.stats = (Array.isArray(b.stats) ? b.stats : []).slice(0, 6).map(function (row) {
+    return { season: clean(row && row.season, 20), line: clean(row && row.line, 140) };
+  }).filter(function (row) { return row.season || row.line; });
+
+  next.offers = (Array.isArray(b.offers) ? b.offers : []).slice(0, 8).map(function (o) {
+    const st = ["offer", "interest", "visit"].indexOf(o && o.status) !== -1 ? o.status : "interest";
+    return { school: clean(o && o.school, 60), status: st };
+  }).filter(function (o) { return o.school; });
+
+  [next.bio, next.club, next.major, next.committedTo].concat(
+    next.stats.map(function (r) { return r.season + " " + r.line; }),
+    next.offers.map(function (o) { return o.school; })
+  ).forEach(checkText);
+
+  next.allowMessages = b.allowMessages === true;
+  next.active = b.active === true;
+  if (next.active && (!next.position || !next.height || !next.weight)) {
+    throw httpError(400, "Add your position, height and weight before turning your profile on.");
+  }
+
+  Object.assign(p, next, { updated: Date.now() });
+  saveRdb();
+  sendJson(res, 200, { profile: fullProfile(p, app) });
+}
+
+// ----- Coach: search, view, board -----
+function coachPlayers(app) {
+  return rdb.profiles.filter(function (p) {
+    const pa = rdb.apps.find(function (a) { return a.userId === p.userId; });
+    return p.active && pa && pa.status === "approved" && app.sports.indexOf(p.sport) !== -1;
+  });
+}
+
+function searchPlayers(url, res, user) {
+  const app = requireApproved(user, "coach");
+  if (limited("rsearch:" + user.id, 150, 3600000)) throw httpError(429, "Too many searches. Please wait a bit.");
+  const q = url.searchParams;
+  const sport = q.get("sport") || "", year = q.get("year") || "", pos = q.get("pos") || "";
+  const state = (q.get("state") || "").toUpperCase(), status = q.get("status") || "";
+  const minGpa = parseFloat(q.get("minGpa") || ""), text = (q.get("q") || "").toLowerCase().trim();
+
+  let list = coachPlayers(app).filter(function (p) {
+    const pa = rdb.apps.find(function (a) { return a.userId === p.userId; });
+    if (sport && p.sport !== sport) return false;
+    if (year && String(p.gradYear) !== year) return false;
+    if (pos && p.position !== pos && p.position2 !== pos) return false;
+    if (state && p.state !== state) return false;
+    if (status && p.status !== status) return false;
+    if (isFinite(minGpa) && (p.gpa === null || p.gpa < minGpa)) return false;
+    if (text && (pa.fullName + " " + p.hsSchool + " " + p.city).toLowerCase().indexOf(text) === -1) return false;
     return true;
   });
-  var games = events
-    .map(function (event) { return toScheduleGame(event, teamId); })
-    .filter(Boolean)
-    .sort(function (a, b) { return a.startMs - b.startMs; });
-  var info = json.requestedSeason || json.season || {};
-  games.seasonYear = Number(info.year) || 0;
-  return games;
+  list.sort(function (a, b) { return b.updated - a.updated; });
+  const total = list.length;
+  const out = list.slice(0, 60).map(function (p) {
+    return summaryOf(p, rdb.apps.find(function (a) { return a.userId === p.userId; }));
+  });
+  sendJson(res, 200, { players: out, total: total, board: app.board || [], sports: app.sports });
 }
 
-// The season the feed treats as "current" when no year is asked for
-function guessCurrentSeason(sport) {
-  var now = new Date(), y = now.getFullYear(), m = now.getMonth();
-  if (sport === "football") return m >= 6 ? y : y - 1;
-  return m >= 6 ? y + 1 : y;
+function viewPlayer(url, res, user) {
+  const app = requireApproved(user, "coach");
+  if (limited("rview:" + user.id, 300, 3600000)) throw httpError(429, "Too many profile views. Please wait a bit.");
+  const p = coachPlayers(app).find(function (x) { return x.id === url.searchParams.get("id"); });
+  if (!p) throw httpError(404, "That profile isn't available.");
+  const pa = rdb.apps.find(function (a) { return a.userId === p.userId; });
+  const thread = rdb.threads.find(function (t) { return t.coachId === user.id && t.playerId === p.userId; });
+  const out = fullProfile(p, pa);
+  out.onBoard = (app.board || []).indexOf(p.id) !== -1;
+  out.threadId = thread ? thread.id : "";
+  sendJson(res, 200, { profile: out });
 }
 
-function seasonLabel(sport, year) {
-  if (sport === "football") return String(year);
-  return (year - 1) + "-" + String(year).slice(-2);
+async function boardToggle(req, res, user) {
+  const app = requireApproved(user, "coach");
+  const b = await readJson(req);
+  const p = coachPlayers(app).find(function (x) { return x.id === b.id; });
+  if (!p) throw httpError(404, "That profile isn't available.");
+  app.board = (app.board || []).filter(function (id) { return id !== p.id; });
+  if (b.on === true) app.board.push(p.id);
+  if (app.board.length > 200) throw httpError(400, "Your board is full.");
+  saveRdb();
+  sendJson(res, 200, { board: app.board });
 }
 
-function renderSeasonPicker(games) {
-  var picker = $("season-select");
-  if (!picker) return;
-  if (!tv.currentSeason) tv.currentSeason = (games && games.seasonYear) || guessCurrentSeason(state.sport);
-  var chosen = tv.season || tv.currentSeason;
-  var html = "";
-  for (var y = tv.currentSeason; y >= tv.currentSeason - 12; y--) {
-    html += '<option value="' + y + '"' + (y === chosen ? " selected" : "") + ">" + esc(seasonLabel(state.sport, y)) + "</option>";
+function boardList(res, user) {
+  const app = requireApproved(user, "coach");
+  const list = coachPlayers(app).filter(function (p) { return (app.board || []).indexOf(p.id) !== -1; })
+    .map(function (p) { return summaryOf(p, rdb.apps.find(function (a) { return a.userId === p.userId; })); });
+  sendJson(res, 200, { players: list });
+}
+
+// ----- Messages -----
+function messageText(value) {
+  const text = clean(value, 1000);
+  if (!text) throw httpError(400, "Write a message first.");
+  const problem = filterProblem(text, false);
+  if (problem) throw httpError(400, problem + " (To protect players, contact details can't be shared here.)");
+  return text;
+}
+
+function addMessage(thread, from, text) {
+  const count = rdb.messages.filter(function (m) { return m.threadId === thread.id; }).length;
+  if (count >= MAX_THREAD_MESSAGES) throw httpError(400, "This conversation is full.");
+  rdb.messages.push({ id: rid(), threadId: thread.id, from: from, text: text, time: Date.now() });
+  thread.last = Date.now();
+  if (from === "coach") thread.playerUnread = (thread.playerUnread || 0) + 1;
+  else thread.coachUnread = (thread.coachUnread || 0) + 1;
+}
+
+async function startThread(req, res, user) {
+  const app = requireApproved(user, "coach");
+  if (limited("rthread:" + user.id, 20, 86400000)) throw httpError(429, "You've reached today's limit for new conversations.");
+  const b = await readJson(req);
+  const p = coachPlayers(app).find(function (x) { return x.id === b.playerId; });
+  if (!p) throw httpError(404, "That profile isn't available.");
+  if (!p.allowMessages) throw httpError(403, "This player isn't accepting messages right now.");
+  const text = messageText(b.text);
+  let thread = rdb.threads.find(function (t) { return t.coachId === user.id && t.playerId === p.userId; });
+  if (thread && thread.blocked) throw httpError(403, "This player isn't accepting messages from you.");
+  if (!thread) {
+    thread = { id: rid(), coachId: user.id, playerId: p.userId, teamId: app.teamId, created: Date.now(), last: Date.now(), blocked: false, coachUnread: 0, playerUnread: 0 };
+    rdb.threads.push(thread);
   }
-  picker.innerHTML = html;
+  addMessage(thread, "coach", text);
+  saveRdb();
+  sendJson(res, 200, { threadId: thread.id });
 }
 
-function toPlayer(a) {
-  var birth = a.birthPlace || {};
-  return {
-    id: String(a.id || ""),
-    name: a.fullName || a.displayName || "Unknown",
-    jersey: a.jersey || "",
-    position: (a.position && a.position.abbreviation) || "",
-    positionName: (a.position && a.position.displayName) || "",
-    height: a.displayHeight || "",
-    weight: a.displayWeight || "",
-    year: (a.experience && a.experience.displayValue) || "",
-    yearNum: (a.experience && a.experience.years) || "",
-    hometown: [birth.city, birth.state].filter(Boolean).join(", "),
-    photo: flagImg(imgSrc(a.headshot && a.headshot.href), "keep")
-  };
+function threadFor(user, id) {
+  const app = requireApproved(user);
+  const t = rdb.threads.find(function (x) { return x.id === id; });
+  if (!t || (t.coachId !== user.id && t.playerId !== user.id)) throw httpError(404, "Conversation not found.");
+  return { t: t, app: app };
 }
 
-// Coaching staffs typed in by hand (coaches.json). Used instead of the feed when a team has one.
-var staffFile = null;
-async function staffFor(sport, team) {
-  if (!USE_SERVER) return null;
-  if (!staffFile) {
-    try {
-      var response = await fetch("/api/staff");
-      staffFile = response.ok ? await response.json() : {};
-    } catch (error) { staffFile = {}; }
+function listThreads(res, user) {
+  const app = requireApproved(user);
+  const mine = rdb.threads.filter(function (t) { return app.role === "coach" ? t.coachId === user.id : t.playerId === user.id; });
+  mine.sort(function (a, b) { return b.last - a.last; });
+  const out = mine.map(function (t) {
+    const other = rdb.apps.find(function (a) { return a.userId === (app.role === "coach" ? t.playerId : t.coachId); });
+    const msgs = rdb.messages.filter(function (m) { return m.threadId === t.id; });
+    const last = msgs[msgs.length - 1];
+    return {
+      id: t.id, with: other ? other.fullName : "Removed account",
+      detail: other ? (other.role === "coach" ? other.title + ", " + teamOf(other) : SPORTS[other.sport] + " · Class of " + other.gradYear) : "",
+      preview: last ? last.text.slice(0, 80) : "", last: t.last, blocked: !!t.blocked,
+      unread: app.role === "coach" ? t.coachUnread || 0 : t.playerUnread || 0
+    };
+  });
+  sendJson(res, 200, { threads: out });
+}
+
+function getThread(url, res, user) {
+  const found = threadFor(user, url.searchParams.get("id"));
+  const t = found.t, role = found.app.role;
+  if (role === "coach") t.coachUnread = 0; else t.playerUnread = 0;
+  saveRdb();
+  const msgs = rdb.messages.filter(function (m) { return m.threadId === t.id; })
+    .map(function (m) { return { id: m.id, mine: m.from === role, text: m.text, time: m.time }; });
+  sendJson(res, 200, { id: t.id, blocked: !!t.blocked, messages: msgs });
+}
+
+async function sendMessage(req, res, user) {
+  if (limited("rmsg:" + user.id, 30, 600000)) throw httpError(429, "You're sending messages too fast.");
+  const b = await readJson(req);
+  const found = threadFor(user, b.threadId);
+  if (found.t.blocked) throw httpError(403, "This conversation is closed.");
+  if (found.app.role === "coach" && found.t.coachId === user.id) {
+    const p = rdb.profiles.find(function (x) { return x.userId === found.t.playerId; });
+    if (!p || !p.allowMessages || !p.active) throw httpError(403, "This player isn't accepting messages right now.");
   }
-  var group = staffFile[sport];
-  if (!group || typeof group !== "object") return null;
-  var wanted = [team.name, team.fullName].concat(team.aliases || []).filter(Boolean).map(normalize);
-  var keys = Object.keys(group);
-  for (var i = 0; i < keys.length; i++) {
-    var list = group[keys[i]];
-    if (Array.isArray(list) && list.length > 0 && wanted.indexOf(normalize(keys[i])) !== -1) {
-      return list.filter(function (c) { return c && c.name; }).map(function (c) {
-        return { name: String(c.name), role: String(c.title || c.role || "Coach"), photo: "" };
+  addMessage(found.t, found.app.role, messageText(b.text));
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
+async function blockThread(req, res, user) {
+  const b = await readJson(req);
+  const found = threadFor(user, b.threadId);
+  if (found.app.role !== "player") throw httpError(403, "Only players can block.");
+  found.t.blocked = b.on !== false;
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
+async function reportThread(req, res, user) {
+  if (limited("rreport:" + user.id, 10, 86400000)) throw httpError(429, "Too many reports today.");
+  const b = await readJson(req);
+  const found = threadFor(user, b.threadId);
+  rdb.reports.push({ id: rid(), threadId: found.t.id, reporterId: user.id, reason: clean(b.reason, 300) || "No reason given", time: Date.now(), resolved: false });
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
+// ----- Delete my recruiting data -----
+async function deleteMyRecruiting(req, res, user) {
+  const b = await readJson(req);
+  if (b.confirm !== "DELETE") throw httpError(400, "Type DELETE to confirm.");
+  const gone = rdb.threads.filter(function (t) { return t.coachId === user.id || t.playerId === user.id; })
+    .map(function (t) { return t.id; });
+  rdb.threads = rdb.threads.filter(function (t) { return gone.indexOf(t.id) === -1; });
+  rdb.messages = rdb.messages.filter(function (m) { return gone.indexOf(m.threadId) === -1; });
+  rdb.reports = rdb.reports.filter(function (r) { return gone.indexOf(r.threadId) === -1; });
+  rdb.profiles = rdb.profiles.filter(function (p) { return p.userId !== user.id; });
+  rdb.apps = rdb.apps.filter(function (a) { return a.userId !== user.id; });
+  rdb.accounts = rdb.accounts.filter(function (a) { return a.id !== user.id; });
+  rdb.sessions = rdb.sessions.filter(function (s) { return s.accountId !== user.id; });
+  saveRdb();
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": RCOOKIE_CLEAR });
+}
+
+// ----- Admin review -----
+function adminRecruit(res) {
+  function who(a) { return accountEmail(a.userId); }
+  function full(a) {
+    return Object.assign({}, a, { username: who(a), teamName: teamOf(a), userId: undefined });
+  }
+  const reports = rdb.reports.filter(function (r) { return !r.resolved; }).map(function (r) {
+    const t = rdb.threads.find(function (x) { return x.id === r.threadId; });
+    const coach = t && rdb.apps.find(function (a) { return a.userId === t.coachId; });
+    const player = t && rdb.apps.find(function (a) { return a.userId === t.playerId; });
+    return {
+      id: r.id, reason: r.reason, time: r.time, coachId: coach ? coach.id : "", coachName: coach ? coach.fullName : "?",
+      coachTeam: coach ? teamOf(coach) : "", playerName: player ? player.fullName : "?",
+      playerMinor: !!(player && player.minor),
+      messages: rdb.messages.filter(function (m) { return t && m.threadId === t.id; })
+        .map(function (m) { return { from: m.from, text: m.text, time: m.time }; })
+    };
+  });
+  sendJson(res, 200, {
+    pending: rdb.apps.filter(function (a) { return a.status === "pending"; }).map(full),
+    approved: rdb.apps.filter(function (a) { return a.status === "approved"; }).map(function (a) {
+      return { id: a.id, role: a.role, fullName: a.fullName, username: who(a), status: a.status, teamName: teamOf(a), sport: a.sport || (a.sports || []).join(", "), minor: !!a.minor };
+    }),
+    suspended: rdb.apps.filter(function (a) { return a.status === "suspended" || a.status === "rejected"; }).map(function (a) {
+      return { id: a.id, role: a.role, fullName: a.fullName, username: who(a), status: a.status, teamName: teamOf(a) };
+    }),
+    reports: reports
+  });
+}
+
+// Read-only list of every player profile and coach account (admins only)
+function adminDirectory(res) {
+  function uname(a) { return accountEmail(a.userId); }
+  const players = [], coaches = [];
+  rdb.apps.forEach(function (a) {
+    if (a.role === "coach") {
+      coaches.push({
+        id: a.id, status: a.status, username: uname(a), fullName: a.fullName, teamName: teamOf(a), title: a.title,
+        sports: a.sports || [], staffUrl: a.staffUrl, schoolEmail: a.schoolEmail, created: a.created
+      });
+    } else if (a.role === "player") {
+      const p = rdb.profiles.find(function (x) { return x.userId === a.userId; }) || null;
+      players.push({
+        id: a.id, status: a.status, username: uname(a), fullName: a.fullName, minor: !!a.minor, birthYear: a.birthYear,
+        level: a.level, sport: a.sport, gradYear: a.gradYear, hsSchool: a.hsSchool, city: a.city, state: a.state,
+        guardian: a.guardian || null, created: a.created,
+        profile: p ? {
+          active: !!p.active, allowMessages: !!p.allowMessages, position: p.position, position2: p.position2,
+          height: p.height, weight: p.weight, club: p.club, gpa: p.gpa, sat: p.sat, act: p.act, major: p.major,
+          measurables: p.measurables || {}, stats: p.stats || [], highlightUrl: p.highlightUrl, bio: p.bio,
+          committedTo: p.committedTo, offers: p.offers || [], complete: completeness(p), updated: p.updated
+        } : null
       });
     }
+  });
+  sendJson(res, 200, { players: players, coaches: coaches });
+}
+
+async function adminRecruitAction(req, res, action) {
+  const b = await readJson(req);
+  if (action === "dismiss-report") {
+    const r = rdb.reports.find(function (x) { return x.id === b.id; });
+    if (!r) throw httpError(404, "Report not found.");
+    r.resolved = true;
+    saveRdb();
+    return sendJson(res, 200, { ok: true });
+  }
+  const app = appById(b.id);
+  if (!app) throw httpError(404, "Request not found.");
+  if (action === "approve") {
+    app.status = "approved";
+    app.note = "";
+    if (app.role === "player") ensureProfile(app);
+  } else if (action === "reject") {
+    app.status = "rejected";
+    app.note = clean(b.note, 200);
+  } else if (action === "suspend") {
+    app.status = "suspended";
+    rdb.profiles.forEach(function (p) { if (p.userId === app.userId) p.active = false; });
+  } else if (action === "restore") {
+    app.status = "approved";
+  } else {
+    throw httpError(404, "Not found.");
+  }
+  app.reviewed = Date.now();
+  saveRdb();
+  const to = accountEmail(app.userId);
+  if (action === "approve") {
+    sendMail(to, "Your HBCU Surge recruiting request was approved",
+      "Good news. Your recruiting request was approved and your account is now active." + emailFooter());
+  } else if (action === "reject") {
+    sendMail(to, "About your HBCU Surge recruiting request",
+      "We weren't able to approve your recruiting request this time." + (app.note ? "\n\nNote from the reviewer: " + app.note : "") +
+      "\n\nYou can log in, fix anything that was missing, and send a new request." + emailFooter());
+  }
+  sendJson(res, 200, { ok: true });
+}
+
+async function handleRecruit(req, res, url) {
+  if (req.method === "POST" && !sameOrigin(req)) throw httpError(403, "Blocked request.");
+  const route = req.method + " " + url.pathname;
+
+  // Sign-up, log-in and password recovery (no account needed yet)
+  switch (route) {
+    case "POST /recruit/register": return recruitRegister(req, res);
+    case "POST /recruit/login": return recruitLogin(req, res);
+    case "POST /recruit/logout": return recruitLogout(req, res);
+    case "POST /recruit/recover": return recruitRecover(req, res);
+    case "POST /recruit/forgot": return recruitForgot(req, res);
+  }
+
+  // Review pages are for site admins, who log in through Fan Talk
+  if (url.pathname.indexOf("/recruit/admin/") === 0) {
+    const admin = requireAdmin(requireUser(currentUser(req)));
+    if (route === "GET /recruit/admin/overview") return adminRecruit(res);
+    if (route === "GET /recruit/admin/directory") return adminDirectory(res);
+    if (req.method === "POST") return adminRecruitAction(req, res, url.pathname.slice("/recruit/admin/".length));
+    throw httpError(404, "Not found.");
+  }
+
+  const user = requireUser(currentRecruitUser(req));
+
+  switch (route) {
+    case "GET /recruit/me": return recruitMe(res, user);
+    case "POST /recruit/apply": return recruitApply(req, res, user);
+    case "POST /recruit/profile": return saveProfile(req, res, user);
+    case "GET /recruit/players": return searchPlayers(url, res, user);
+    case "GET /recruit/player": return viewPlayer(url, res, user);
+    case "POST /recruit/board": return boardToggle(req, res, user);
+    case "GET /recruit/board": return boardList(res, user);
+    case "POST /recruit/start": return startThread(req, res, user);
+    case "GET /recruit/threads": return listThreads(res, user);
+    case "GET /recruit/thread": return getThread(url, res, user);
+    case "POST /recruit/send": return sendMessage(req, res, user);
+    case "POST /recruit/block": return blockThread(req, res, user);
+    case "POST /recruit/report": return reportThread(req, res, user);
+    case "POST /recruit/delete-my-data": return deleteMyRecruiting(req, res, user);
+    case "POST /recruit/password": return recruitChangePassword(req, res, user);
+  }
+  throw httpError(404, "Not found.");
+}
+
+// ----- Team logos and player photos -----
+// The page asks for /api/img/<path>. Only logo and headshot folders are allowed,
+// so this can't be used to fetch anything else. Images are remembered for a day.
+const IMG_HOST = process.env.UPSTREAM_IMG || "https://a.espncdn.com";
+const IMG_OK = /^(i\/(teamlogos|headshots)\/[A-Za-z0-9_\/.\-]+\.(png|jpe?g|gif|webp)|combiner\/i\?img=(\/|%2F)i(\/|%2F)(teamlogos|headshots)(\/|%2F)[A-Za-z0-9_\/.\-%]+\.(png|jpe?g|gif|webp)(&[A-Za-z0-9=&_.\-]*)?)$/;
+const imgCache = {};
+let imgCacheCount = 0;
+
+// Player photos seen on a SWAC/MEAC roster are kept on disk (photos/), so a player who later
+// transfers can still be shown with the picture from his time in the conference.
+const PHOTO_DIR = path.join(DATA_DIR, "photos");
+const PHOTO_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+function photoKey(rest) { return crypto.createHash("sha256").update(rest).digest("hex").slice(0, 40); }
+
+function archivePhoto(rest, type, body) {
+  try {
+    if (!/^i\/headshots\//.test(rest) || !PHOTO_EXT[type]) return;
+    fs.mkdirSync(PHOTO_DIR, { recursive: true });
+    const file = path.join(PHOTO_DIR, photoKey(rest) + "." + PHOTO_EXT[type]);
+    try { if (Date.now() - fs.statSync(file).mtimeMs < 86400000) return; } catch (e) {}
+    fs.writeFileSync(file, body);
+  } catch (error) {}
+}
+
+function archivedPhoto(rest) {
+  const key = photoKey(rest);
+  for (const type in PHOTO_EXT) {
+    try { return { type: type, body: fs.readFileSync(path.join(PHOTO_DIR, key + "." + PHOTO_EXT[type])) }; } catch (e) {}
   }
   return null;
 }
 
-// A team's coaches, read from the same team data as the roster
-var coachCache = {};
-async function loadCoaches(sport, teamId) {
-  var key = sport + "|" + teamId;
-  if (coachCache[key]) return coachCache[key];
+async function sendImage(req, res) {
+  if (req.method !== "GET") throw httpError(405, "Not allowed.");
+  let rest = req.url.slice("/api/img/".length);
+  // ?keep=1 saves a copy of a roster photo; ?old=1 prefers the saved copy
+  const keep = /[?&]keep=1(&|$)/.test(rest);
+  const old = /[?&]old=1(&|$)/.test(rest);
+  rest = rest.replace(/[?&](keep|old)=1/g, "").replace(/^([^?]*)&/, "$1?");
+  if (rest.length > 300 || rest.indexOf("..") !== -1 || !IMG_OK.test(rest)) throw httpError(404, "Not found.");
+  const cacheHeaders = { "Cache-Control": "public, max-age=86400" };
 
-  var saved = readStored("coaches|" + key, 43200000);
-  if (saved && saved.value) { coachCache[key] = saved.value; return saved.value; }
-
-  var json = await fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/roster");
-  var raw = [].concat(json.coach || [], json.coaches || []);
-  var seen = {};
-  var coaches = raw.map(function (c, index) {
-    var name = c.fullName || c.displayName || [c.firstName, c.lastName].filter(Boolean).join(" ");
-    return {
-      name: name,
-      role: (c.position && (c.position.displayName || c.position)) || c.title || (index === 0 ? "Head Coach" : "Coach"),
-      photo: imgSrc(c.headshot && c.headshot.href)
-    };
-  }).filter(function (c) {
-    if (!c.name || seen[c.name]) return false;
-    seen[c.name] = true;
-    return true;
-  });
-
-  coachCache[key] = coaches;
-  writeStored("coaches|" + key, coaches);
-  return coaches;
-}
-
-async function loadRoster(sport, teamId) {
-  var key = sport + "|" + teamId;
-  if (rosterCache[key]) return rosterCache[key];
-
-  var saved = readStored("roster2|" + key, 43200000);
-  if (saved && saved.value && saved.value.length > 0) {
-    rosterCache[key] = saved.value;
-    return saved.value;
+  if (old) {
+    const saved = archivedPhoto(rest);
+    if (saved) { send(res, 200, saved.type, saved.body, cacheHeaders); return; }
   }
 
-  var json = await fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/roster");
-
-  // Football rosters come grouped (offense, defense...). Flatten them.
-  var list = [];
-  (json.athletes || []).forEach(function (item) {
-    if (item.items) list = list.concat(item.items);
-    else list.push(item);
-  });
-
-  var players = list.map(toPlayer).filter(function (p) { return p.id; });
-
-  players.sort(function (a, b) {
-    var na = parseInt(a.jersey, 10);
-    var nb = parseInt(b.jersey, 10);
-    var aHas = !isNaN(na);
-    var bHas = !isNaN(nb);
-    if (aHas && bHas && na !== nb) return na - nb;
-    if (aHas !== bHas) return aHas ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  rosterCache[key] = players;
-  if (players.length > 0) writeStored("roster2|" + key, players);
-  return players;
-}
-
-
-/* ---------- 5. GAME + PLAYER DATA ---------- */
-var summaryCache = {};
-var gamelogCache = {};
-
-var MONTHS = ["january", "february", "march", "april", "may", "june", "july",
-              "august", "september", "october", "november", "december"];
-
-// ----- Game details (box score) -----
-function parseSummary(json) {
-  var comp = json.header && json.header.competitions && json.header.competitions[0];
-  var teams = [];
-
-  if (comp && comp.competitors) {
-    teams = comp.competitors.map(function (c) {
-      var team = c.team || {};
-      return {
-        id: String(team.id || c.id || ""),
-        name: team.displayName || team.location || "Team",
-        homeAway: c.homeAway,
-        score: scoreText(c.score),
-        winner: c.winner === true,
-        lines: (c.linescores || []).map(function (l) {
-          return scoreText(l.displayValue !== undefined ? l.displayValue : l.value);
-        })
-      };
-    });
-    // Away team first, home team second
-    teams.sort(function (a, b) {
-      return (a.homeAway === "home" ? 1 : 0) - (b.homeAway === "home" ? 1 : 0);
-    });
+  const hit = imgCache[rest];
+  if (hit && Date.now() - hit.time < 86400000) {
+    if (keep) archivePhoto(rest, hit.type, hit.body);
+    send(res, 200, hit.type, hit.body, cacheHeaders);
+    return;
   }
 
-  var statusType = (comp && comp.status && comp.status.type) || {};
-
-  var box = [];
-  ((json.boxscore && json.boxscore.players) || []).forEach(function (entry) {
-    var team = entry.team || {};
-    var groups = (entry.statistics || []).map(function (g) {
-      return {
-        title: g.text || capitalize(g.name || ""),
-        labels: g.labels || [],
-        totals: g.totals || [],
-        players: (g.athletes || []).map(function (a) {
-          var ath = a.athlete || {};
-          return {
-            id: String(ath.id || ""),
-            name: ath.displayName || ath.shortName || "Player",
-            jersey: ath.jersey || "",
-            position: (ath.position && ath.position.abbreviation) || "",
-            photo: imgSrc(ath.headshot && ath.headshot.href),
-            stats: a.stats || [],
-            dnp: a.didNotPlay === true,
-            reason: a.reason || ""
-          };
-        })
-      };
-    });
-    box.push({ teamId: String(team.id || ""), teamName: team.displayName || "Team", groups: groups });
-  });
-
-  var teamStats = ((json.boxscore && json.boxscore.teams) || []).map(function (t) {
-    var team = t.team || {};
-    return {
-      teamId: String(team.id || ""),
-      teamName: team.displayName || "Team",
-      stats: (t.statistics || []).map(function (s) {
-        return {
-          label: s.label || s.name || "",
-          value: s.displayValue !== undefined ? String(s.displayValue) : ""
-        };
-      })
-    };
-  });
-
-  return {
-    teams: teams,
-    state: statusType.state || "",
-    statusText: statusType.shortDetail || "",
-    date: (comp && comp.date) || "",
-    venue: (json.gameInfo && json.gameInfo.venue && json.gameInfo.venue.fullName) || "",
-    box: box,
-    teamStats: teamStats
-  };
-}
-
-async function loadGameSummary(sport, gameId) {
-  var key = sport + "|" + gameId;
-  var hit = summaryCache[key];
-  if (hit && Date.now() - hit.time < 30000) return hit.data;
-
-  var json = await fetchJson(CONFIG.apiBase + leagueOf(sport) + "/summary?event=" + encodeURIComponent(gameId));
-  var data = parseSummary(json);
-  summaryCache[key] = { time: Date.now(), data: data };
-  return data;
-}
-
-// ----- Player game log (current season) -----
-function parseGamelog(json) {
-  var topLabels = json.labels || [];
-  var events = json.events || {};
-  var season = (json.requestedSeason && json.requestedSeason.displayName) || "";
-  var sections = [];
-
-  (json.seasonTypes || []).forEach(function (st) {
-    var groups = {};
-    var order = [];
-
-    (st.categories || []).forEach(function (cat) {
-      var name = cat.displayName || "";
-      var isMonth = MONTHS.indexOf(name.toLowerCase()) !== -1;
-      var title = (isMonth || !name) ? "" : name;
-
-      var group = groups[title];
-      if (!group) {
-        group = groups[title] = { title: title, labels: cat.labels || topLabels, rows: [], totals: null };
-        order.push(title);
-      }
-
-      (cat.events || []).forEach(function (e) {
-        var info = events[e.eventId] || {};
-        var opp = info.opponent || {};
-        group.rows.push({
-          date: info.gameDate || "",
-          atVs: info.atVs || "",
-          opp: opp.displayName || opp.abbreviation || "",
-          result: info.gameResult || "",
-          score: info.score || "",
-          stats: (e.stats || []).map(String)
-        });
-      });
-
-      if (!isMonth && cat.totals && cat.totals.length) group.totals = cat.totals.map(String);
-    });
-
-    var list = order.map(function (t) { return groups[t]; }).filter(function (g) { return g.rows.length > 0; });
-    list.forEach(function (g) {
-      g.rows.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
-    });
-
-    if (list.length > 0) sections.push({ title: st.displayName || "Season", groups: list });
-  });
-
-  return { season: season, sections: sections };
-}
-
-async function loadGamelog(sport, playerId) {
-  var key = sport + "|" + playerId;
-  if (gamelogCache[key]) return gamelogCache[key];
-
-  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + playerId + "/gamelog");
-  var data = parseGamelog(json);
-  gamelogCache[key] = data;
-  return data;
-}
-
-// ----- Player profile summary -----
-// Returns { title, labels, rows } or null if no stats exist
-async function loadPlayerStats(sport, playerId) {
-  var key = sport + "|" + playerId;
-  if (key in statsCache) return statsCache[key];
-
-  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + playerId + "/overview");
-  var stats = json.statistics;
-
-  var result = null;
-  if (stats && stats.labels && stats.splits && stats.splits.length > 0) {
-    result = {
-      title: stats.displayName || "Statistics",
-      labels: stats.labels,
-      rows: stats.splits.map(function (split) {
-        return { name: split.displayName || "", values: split.stats || [] };
-      })
-    };
-  }
-
-  statsCache[key] = result;
-  return result;
-}
-
-// ----- Season-by-season history, with the school for each season -----
-var historyCache = {};
-
-function prettySlug(slug) {
-  return String(slug || "").split("-").filter(Boolean).map(function (w) {
-    return w.charAt(0).toUpperCase() + w.slice(1);
-  }).join(" ");
-}
-
-// Finds the school's name from a team id (using any team list already loaded) or its address slug
-function schoolFor(teamId, slug) {
-  var id = String(teamId || "");
-  if (id) {
-    var sports = Object.keys(teamsCache);
-    for (var i = 0; i < sports.length; i++) {
-      var found = (teamsCache[sports[i]] || []).filter(function (t) { return String(t.id) === id; })[0];
-      if (found) return found.fullName || found.name;
-    }
-  }
-  return prettySlug(slug);
-}
-
-function parseHistory(json) {
-  var categories = [];
-  var schools = {};
-
-  ((json && json.categories) || []).forEach(function (cat) {
-    var rows = [];
-    (cat.statistics || []).forEach(function (entry) {
-      var year = entry.season && (entry.season.year || entry.season.displayName);
-      if (!year) return;
-      var school = schoolFor(entry.teamId, entry.teamSlug);
-      rows.push({ year: String(year), school: school, values: (entry.stats || []).map(String) });
-      if (school) {
-        var yr = parseInt(year, 10) || 0;
-        var rec = schools[school] || (schools[school] = { name: school, first: yr, last: yr });
-        rec.first = Math.min(rec.first, yr);
-        rec.last = Math.max(rec.last, yr);
-      }
-    });
-    if (rows.length === 0) return;
-    rows.sort(function (a, b) { return a.year.localeCompare(b.year); });
-    categories.push({
-      title: cat.displayName || cat.name || "Stats",
-      labels: cat.labels || cat.displayNames || [],
-      rows: rows,
-      totals: (cat.totals || []).map(String)
-    });
-  });
-
-  var list = Object.keys(schools).map(function (k) { return schools[k]; })
-    .sort(function (a, b) { return a.first - b.first; });
-  return { categories: categories, schools: list };
-}
-
-async function loadSeasonHistory(sport, playerId) {
-  var key = sport + "|" + playerId;
-  if (key in historyCache) return historyCache[key];
-  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + playerId + "/stats");
-  var data = parseHistory(json);
-  historyCache[key] = data;
-  return data;
-}
-
-// Best-guess picture address for a player when the data didn't include one
-function headshotFor(sport, id) {
-  if (!id) return "";
-  var folder = sport === "football" ? "college-football" : sport === "wbb" ? "womens-college-basketball" : "mens-college-basketball";
-  return imgSrc("https://a.espncdn.com/i/headshots/" + folder + "/players/full/" + id + ".png");
-}
-
-function yearSpan(rec) {
-  return rec.first === rec.last || !rec.last ? String(rec.first || "") : rec.first + "\u2013" + String(rec.last).slice(-2);
-}
-
-// "Previous schools" line for the top of the player pop-up
-function previousSchoolsLine(history, currentTeam) {
-  if (!history || history.schools.length < 2) return "";
-  var cur = normalize(currentTeam);
-  var prev = history.schools.filter(function (r) {
-    var n = normalize(r.name);
-    return !(cur && (cur.indexOf(n) !== -1 || n.indexOf(cur) !== -1));
-  });
-  if (prev.length === 0) return "";
-  return "Previous schools: " + prev.map(function (r) { return r.name + (r.first ? " (" + yearSpan(r) + ")" : ""); }).join(" \u00B7 ");
-}
-
-function renderSeasonHistory(history) {
-  if (!history || history.categories.length === 0) return "";
-  var html = "<h3>Career by season</h3>";
-  if (history.schools.length > 0) {
-    html += '<p class="muted">Schools: ' + history.schools.map(function (r) {
-      return esc(r.name) + (r.first ? " (" + esc(yearSpan(r)) + ")" : "");
-    }).join(" \u00B7 ") + "</p>";
-  }
-  history.categories.forEach(function (cat) {
-    var labels = cat.labels;
-    var head = labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
-    var rows = cat.rows.map(function (r) {
-      var cells = labels.map(function (_, i) { return "<td>" + esc(r.values[i] === undefined ? "" : r.values[i]) + "</td>"; }).join("");
-      return "<tr><td>" + esc(r.year) + "</td><td>" + esc(r.school) + "</td>" + cells + "</tr>";
-    }).join("");
-    var careerTotals = cat.totals.length === labels.length
-      ? cat.totals
-      : calcTotals(labels, cat.rows.map(function (r) { return { stats: r.values }; }));
-    var total = careerTotals.length === labels.length
-      ? '<tr class="total-row"><th>Career</th><td></td>' + careerTotals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"
-      : "";
-    html += "<h4>" + esc(cat.title) + '</h4><div class="table-wrap"><table class="log-table"><thead><tr><th>Season</th><th>School</th>' +
-      head + "</tr></thead><tbody>" + rows + total + "</tbody></table></div>";
-  });
-  return html;
-}
-
-// Adds up a column of game stats. Percentages and averages show a dash.
-function calcTotals(labels, rows) {
-  var count = labels.length;
-  var out = [];
-
-  for (var j = 0; j < count; j++) {
-    var label = String(labels[j]).toUpperCase();
-    var vals = rows
-      .map(function (r) { return r.stats[j]; })
-      .filter(function (v) { return v !== undefined && v !== null && v !== "" && v !== "--"; })
-      .map(String);
-
-    if (vals.length === 0 || /%|AVG|RTG|QBR|PCT|YPC|YPA|Y\/A|\/G/.test(label)) {
-      out.push("\u2013");
-      continue;
-    }
-
-    var allNumbers = vals.every(function (v) { return /^-?\d+(\.\d+)?$/.test(v); });
-    if (allNumbers) {
-      var nums = vals.map(Number);
-      if (label === "LNG" || label === "LONG") {
-        out.push(String(Math.max.apply(null, nums)));
-      } else {
-        var sum = nums.reduce(function (a, b) { return a + b; }, 0);
-        out.push(String(Math.round(sum * 10) / 10));
-      }
-      continue;
-    }
-
-    var allPairs = vals.every(function (v) { return /^\d+[-\/]\d+$/.test(v); });
-    if (allPairs) {
-      var sep = vals[0].indexOf("/") !== -1 ? "/" : "-";
-      var left = 0;
-      var right = 0;
-      vals.forEach(function (v) {
-        var parts = v.split(/[-\/]/);
-        left += Number(parts[0]);
-        right += Number(parts[1]);
-      });
-      out.push(left + sep + right);
-      continue;
-    }
-
-    out.push("\u2013");
-  }
-
-  return out;
-}
-
-
-/* ---------- 6. SCORES PAGE ---------- */
-var state = {
-  view: "home",             // "home", "scores", "teams" or "standings"
-  sport: "football",
-  conf: "ALL",
-  weekStart: startOfWeek(new Date()),
-  games: [],
-  source: "",
-  loadedAt: null,
-  loading: false
-};
-
-var scoresLoaded = false;   // has the Scores page loaded yet?
-var scoresSport = "";
-var scoresRequest = 0;      // used to ignore outdated responses
-
-// ----- Favorite teams (saved on this device; merged in from a Fan Talk account when you sign in) -----
-var FAV_KEY = "hs-favs";
-var favorites = { names: [], aliases: [] };
-
-function aliasesFor(name) {
-  var n = normalize(name);
-  var entry = CONFIG.fallbackTeams.find(function (t) { return normalize(t.name) === n; });
-  var list = entry ? [entry.name].concat(entry.aliases || []) : [name];
-  return list.map(normalize);
-}
-
-// "Southern" or "Grambling" -> the name used in the built-in list
-function canonicalTeamName(name) {
-  var n = normalize(name);
-  var entry = CONFIG.fallbackTeams.find(function (t) {
-    return [t.name].concat(t.aliases || []).some(function (a) { return normalize(a) === n; });
-  });
-  return entry ? entry.name : String(name || "");
-}
-
-function setFavoriteNames(names) {
-  var seen = {};
-  favorites.names = [];
-  favorites.aliases = [];
-  names.forEach(function (raw) {
-    var c = canonicalTeamName(raw);
-    if (!c || seen[c]) return;
-    seen[c] = true;
-    favorites.names.push(c);
-    favorites.aliases = favorites.aliases.concat(aliasesFor(c));
-  });
-}
-
-function readSavedFavorites() {
+  let upstream;
   try {
-    var list = JSON.parse(localStorage.getItem(FAV_KEY) || "[]");
-    return Array.isArray(list) ? list.filter(function (x) { return typeof x === "string"; }) : [];
-  } catch (e) { return []; }
-}
-
-function saveFavorites() {
-  try { localStorage.setItem(FAV_KEY, JSON.stringify(favorites.names)); } catch (e) {}
-}
-
-function isFavoriteName(name) {
-  return favorites.aliases.indexOf(normalize(name)) !== -1;
-}
-
-function isFavGame(game) {
-  return isFavoriteName(game.home.name) || isFavoriteName(game.away.name);
-}
-
-// Draws everything that shows a star
-function refreshFavoriteViews() {
-  renderScores();
-  if (state.view === "teams" && !$("teams-list-panel").hidden && tv.teams.length > 0) renderTeams();
-  if (state.view === "standings" && sv.data) renderStandings();
-  if (state.view === "home") { drawHomeGames(); drawHomeStandings(); }
-  updateFollowButton();
-}
-
-function toggleFavorite(name) {
-  var c = canonicalTeamName(name);
-  var list = favorites.names.slice();
-  var i = list.indexOf(c);
-  if (i >= 0) list.splice(i, 1); else list.push(c);
-  setFavoriteNames(list);
-  saveFavorites();
-  refreshFavoriteViews();
-  return i < 0;
-}
-
-function updateFollowButton() {
-  var button = $("team-follow");
-  if (!button || !tv.team) return;
-  var on = isFavoriteName(tv.team.name);
-  button.setAttribute("aria-pressed", on ? "true" : "false");
-  button.innerHTML = on ? "&#9733; Following" : "&#9734; Follow";
-}
-
-// Favorites picked in a Fan Talk account are added to this device's list once
-async function loadFavorites() {
-  if (!USE_SERVER) return;           // accounts only exist on your helper server
-  var merged = false;
-  try { merged = localStorage.getItem("hs-favs-merged") === "1"; } catch (e) {}
-  if (merged) return;
-  try {
-    var me = await fetchJson("/fan/me");
-    if (!me.user) return;            // not signed in yet: try again next visit
-    try { localStorage.setItem("hs-favs-merged", "1"); } catch (e) {}
-    if (!me.user.favorites || me.user.favorites.length === 0) return;
-
-    var teamList = await fetchJson("/fan/teams");
-    var names = me.user.favorites.map(function (id) {
-      var found = (teamList.teams || []).find(function (t) { return t.id === id; });
-      return found ? found.name : "";
-    }).filter(Boolean);
-
-    setFavoriteNames(favorites.names.concat(names));
-    saveFavorites();
-    refreshFavoriteViews();
+    upstream = await fetch(IMG_HOST + "/" + rest);
   } catch (error) {
-    // No helper server: just skip
+    throw httpError(502, "Image unavailable.");
   }
+  const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (!upstream.ok || ["image/png", "image/jpeg", "image/gif", "image/webp"].indexOf(type) === -1) {
+    throw httpError(404, "Not found.");
+  }
+  const body = Buffer.from(await upstream.arrayBuffer());
+  if (body.length > 1000000) throw httpError(404, "Not found.");
+
+  if (imgCacheCount >= 400) {
+    for (const k in imgCache) delete imgCache[k];
+    imgCacheCount = 0;
+  }
+  if (keep) archivePhoto(rest, type, body);
+  imgCache[rest] = { time: Date.now(), type: type, body: body };
+  imgCacheCount++;
+  send(res, 200, type, body, cacheHeaders);
 }
 
-// ----- Live updates (today's games only) -----
-var live = { on: true };
-
-function todaysGames() {
-  var key = dayKey(new Date());
-  return state.games.filter(function (g) { return g.dayKey === key; });
+// ----- Coaching staffs typed in by hand (coaches.json) -----
+let staffCache = { time: 0, body: "{}" };
+function sendStaff(res) {
+  if (Date.now() - staffCache.time > 30000) {
+    let body = "{}";
+    try {
+      const text = fs.readFileSync(path.join(__dirname, "coaches.json"), "utf8");
+      JSON.parse(text);
+      body = text;
+    } catch (error) {
+      body = "{}";
+    }
+    staffCache = { time: Date.now(), body: body };
+  }
+  send(res, 200, "application/json", staffCache.body, { "Cache-Control": "public, max-age=300" });
 }
 
-// Is it worth refreshing? Only on this week's page, while a game today isn't over
-function liveAvailable() {
-  if (state.view !== "scores" || state.loading) return false;
-  if (dayKey(state.weekStart) !== dayKey(startOfWeek(new Date()))) return false;
-  return todaysGames().some(function (g) { return g.status !== "final"; });
+// ---------------------------------------------------------------------
+//  Web pages
+// ---------------------------------------------------------------------
+const TEAMS_BUTTON = '<button class="view-btn" data-view="teams">Teams</button>';
+const FAN_LINK =
+  '<a href="/fan-talk" style="background:#2a2a2a;color:#ddd;border-radius:999px;' +
+  'padding:0.4rem 1rem;font-size:0.8rem;font-weight:700;text-transform:uppercase;' +
+  'text-decoration:none;display:inline-block">Fan Talk</a>';
+
+function servePage(res, fileName, transform) {
+  const file = path.join(__dirname, fileName);
+  if (!fs.existsSync(file)) {
+    send(res, 404, "text/plain; charset=utf-8", fileName + " was not found next to server.js.");
+    return;
+  }
+  let html = fs.readFileSync(file, "utf8");
+  if (transform) html = transform(html);
+  send(res, 200, "text/html; charset=utf-8", html);
 }
 
-function updateLiveToggle() {
-  var wrap = $("live-wrap");
-  if (wrap) wrap.hidden = !liveAvailable();
-}
+// ---------------------------------------------------------------------
+//  The server
+// ---------------------------------------------------------------------
+const server = http.createServer(async function (req, res) {
+  try {
+    const url = new URL(req.url, "http://localhost");
+    const pathname = url.pathname;
 
-async function refreshToday() {
-  var sport = state.sport;
-  var weekKey = dayKey(state.weekStart);
-  var today = new Date();
-  var url = CONFIG.apiBase + leagueOf(sport) + "/scoreboard?groups=" + groupOf(sport) +
-            "&limit=500&dates=" + apiDate(today);
-  var json;
-  try { json = await fetchJson(url); } catch (error) { return; }
-  if (sport !== state.sport || weekKey !== dayKey(state.weekStart) || state.loading) return;
+    // Fan Talk
+    if (pathname.startsWith("/fan/")) {
+      await handleFan(req, res, url);
+      return;
+    }
 
-  var key = dayKey(today);
-  var changed = false;
-  (json.events || []).forEach(function (event) {
-    var fresh = convertEvent(event, sport, key);
-    if (!fresh) return;
-    for (var i = 0; i < state.games.length; i++) {
-      if (state.games[i].id === fresh.id) {
-        if (JSON.stringify(state.games[i]) !== JSON.stringify(fresh)) { state.games[i] = fresh; changed = true; }
+    // Recruiting (locked area)
+    if (pathname.startsWith("/recruit/")) {
+      await handleRecruit(req, res, url);
+      return;
+    }
+
+    // Hand-entered coaching staffs (optional coaches.json next to server.js)
+    if (pathname === "/api/staff") {
+      sendStaff(res);
+      return;
+    }
+
+    // Team logos and player photos (only a fixed set of image folders is allowed)
+    if (pathname.startsWith("/api/img/")) {
+      await sendImage(req, res);
+      return;
+    }
+
+    // Game data
+    for (const prefix in SOURCES) {
+      if (pathname.startsWith(prefix)) {
+        const target = SOURCES[prefix] + req.url.slice(prefix.length);
+        const hit = dataCache[target];
+
+        // Scoreboards are kept for a short time so live scores stay fresh
+        const keepFor = target.indexOf("/scoreboard") !== -1 ? 15000 : 60000;
+        if (hit && Date.now() - hit.time < keepFor) {
+          send(res, 200, "application/json", hit.body);
+          return;
+        }
+
+        const upstream = await fetch(target);
+        const body = await upstream.text();
+        if (upstream.ok) dataCache[target] = { time: Date.now(), body: body };
+        send(res, upstream.status, "application/json", body);
         return;
       }
     }
-  });
-  state.loadedAt = new Date();
-  state.source = "live";
-  if (changed) renderScores();
-  else $("status-text").textContent = "Live scores · updated " +
-    state.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
 
-async function loadScores(force) {
-  scoresLoaded = true;
-  scoresSport = state.sport;
-  var request = ++scoresRequest;
-  state.loading = true;
-  renderScores();
-
-  var result;
-  try {
-    result = await loadWeek(state.sport, state.weekStart, force);
-  } catch (error) {
-    console.error(error);
-    result = { games: [], source: "error", loadedAt: new Date() };
-  }
-
-  if (request !== scoresRequest) return;
-
-  state.games = result.games;
-  state.source = result.source;
-  state.loadedAt = result.loadedAt;
-  state.loading = false;
-  renderScores();
-}
-
-function changeWeek(days) {
-  state.weekStart = addDays(state.weekStart, days);
-  loadScores(false);
-}
-
-function visibleGames() {
-  return state.games
-    .filter(function (g) {
-      if (state.conf === "ALL") return true;
-      if (state.conf === "MINE") return isFavGame(g);
-      return g.home.conf === state.conf || g.away.conf === state.conf;
-    })
-    .sort(function (a, b) { return a.startMs - b.startMs; });
-}
-
-function renderTeamRow(team, isWinner, showScore) {
-  var confTag = team.conf ? '<span class="team-conf">' + team.conf + "</span>" : "";
-  var record = team.record ? '<span class="team-record">' + esc(team.record) + "</span>" : "";
-  var star = isFavoriteName(team.name) ? '<span class="fav-star" title="Your team">\u2605</span> ' : "";
-  return '<div class="team-row ' + (isWinner ? "winner" : "") + '">' +
-    '<div class="team-info"><span>' + star + esc(team.name) + "</span>" + confTag + record + "</div>" +
-    '<span class="score">' + (showScore ? team.score : "&ndash;") + "</span></div>";
-}
-
-function renderCard(game) {
-  var showScore = game.status !== "scheduled";
-  var isFinal = game.status === "final";
-  var awayWon = isFinal && game.away.score > game.home.score;
-  var homeWon = isFinal && game.home.score > game.away.score;
-
-  return '<article class="game clickable" data-game="' + esc(game.id) + '" tabindex="0" role="button">' +
-    '<div class="game-meta">' +
-    '<span class="badge ' + game.status + '">' + esc(game.statusText) + "</span>" +
-    (game.isConference ? '<span class="tag">Conference game</span>' : "") +
-    "</div>" +
-    renderTeamRow(game.away, awayWon, showScore) +
-    renderTeamRow(game.home, homeWon, showScore) +
-    "</article>";
-}
-
-function renderScores() {
-  // Week label
-  $("week-label").textContent = weekRangeLabel(state.weekStart);
-
-  // Status line
-  var text = "";
-  if (state.loading) text = "Loading games\u2026";
-  else if (state.source === "live") {
-    text = "Live scores \u00B7 updated " +
-      state.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  } else if (state.source === "error") {
-    text = "Could not load scores. Check your connection and press Refresh.";
-  }
-  $("status-text").textContent = text;
-
-  // Day-by-day schedule
-  var container = $("schedule");
-  var games = state.loading ? [] : visibleGames();
-
-  if (state.loading) {
-    container.innerHTML = skeletonCards(4);
-  } else if (games.length === 0) {
-    container.innerHTML = '<p class="empty">' +
-      (state.conf === "MINE"
-        ? (favorites.names.length === 0
-            ? "You haven\u2019t picked any favorite teams yet. Tap the \u2606 next to a team on the Teams page."
-            : "None of your favorite teams play this week.")
-        : "No games found for this week.") + "</p>";
-  } else {
-    var todayKey = dayKey(new Date());
-    var html = "";
-
-    weekDays(state.weekStart).forEach(function (day) {
-      var key = dayKey(day);
-      var dayGames = games
-        .filter(function (g) { return g.dayKey === key; })
-        .sort(function (a, b) {
-          return (isFavGame(b) ? 1 : 0) - (isFavGame(a) ? 1 : 0) || a.startMs - b.startMs;
-        });
-      if (dayGames.length === 0) return;
-
-      var isToday = key === todayKey;
-      html += '<section class="day"><h3 class="day-title ' + (isToday ? "today" : "") + '">' +
-        dayHeading(key) +
-        (isToday ? '<span class="today-tag">TODAY</span>' : "") +
-        '<span class="day-count">' + dayGames.length + (dayGames.length === 1 ? " game" : " games") + "</span></h3>" +
-        '<div class="cards">' + dayGames.map(renderCard).join("") + "</div></section>";
-    });
-
-    container.innerHTML = html;
-  }
-
-  // Week at a glance
-  function count(test) { return games.filter(test).length; }
-  var rows = [
-    ["Total games", games.length],
-    ["Completed", count(function (g) { return g.status === "final"; })],
-    ["In progress", count(function (g) { return g.status === "live"; })],
-    ["Upcoming", count(function (g) { return g.status === "scheduled"; })],
-    ["Conference games", count(function (g) { return g.isConference; })]
-  ];
-  $("summary").innerHTML = rows.map(function (r) {
-    return '<div class="summary-row"><span>' + r[0] + "</span><strong>" + r[1] + "</strong></div>";
-  }).join("");
-
-  updateLiveToggle();
-  updateStickyOffsets();
-}
-
-// Tells the page how tall the sticky filter bar is (so day headings sit below it)
-function updateStickyOffsets() {
-  var controls = $("scores-controls");
-  var height = controls && !controls.hidden ? controls.offsetHeight : 0;
-  document.documentElement.style.setProperty("--controls-h", height + "px");
-}
-
-
-/* ---------- 7. TEAMS PAGE ---------- */
-var tv = {
-  detailTab: "schedule",
-  teams: [],
-  notes: [],                // what happened while loading teams
-  team: null,
-  schedule: null,
-  season: null,
-  currentSeason: 0,
-  roster: null,
-  teamsRequest: 0,
-  scheduleRequest: 0,
-  rosterRequest: 0,
-  coachRequest: 0
-};
-
-// Highlights one sub-tab button in a group
-function setActiveIn(containerId, attribute, value) {
-  document.querySelectorAll("#" + containerId + " .subtab").forEach(function (button) {
-    button.classList.toggle("active", button.getAttribute(attribute) === value);
-  });
-}
-
-async function openTeamList() {
-  tv.team = null;
-  saveNav();
-  $("team-panel").hidden = true;
-  $("teams-list-panel").hidden = false;
-  $("teams-sections").innerHTML = skeletonTeams();
-  $("teams-status").textContent = "Loading teams\u2026";
-
-  var request = ++tv.teamsRequest;
-  var notes = [];
-  var teams = [];
-
-  try {
-    teams = await loadTeams(state.sport, notes);
-  } catch (error) {
-    console.error(error);
-    notes.push("Unexpected problem: " + error.message);
-  }
-
-  if (request !== tv.teamsRequest) return;
-
-  // Start with the teams found live, then add any built-in team that is missing
-  var combined = teams.slice();
-
-  fallbackTeamList(state.sport).forEach(function (builtIn) {
-    var found = teams.some(function (t) { return sameTeam(t, builtIn); });
-    if (!found) combined.push(builtIn);
-  });
-
-  combined.sort(function (a, b) { return a.name.localeCompare(b.name); });
-  tv.teams = combined;
-  tv.notes = notes;
-  renderTeams();
-
-  if (tv.restore) {
-    var want = tv.restore;
-    tv.restore = null;
-    var match = combined.filter(function (t) { return teamKey(t) === want.key; })[0];
-    if (match) {
-      openTeam(match);
-      if (want.tab && want.tab !== "schedule") showDetailTab(want.tab);
+    // Pages
+        // Small static files (app icon and install info)
+    const STATIC_FILES = { "/manifest.json": "application/manifest+json", "/icon.svg": "image/svg+xml" };
+    if (STATIC_FILES[pathname]) {
+      const staticFile = path.join(__dirname, pathname.slice(1));
+      if (fs.existsSync(staticFile)) {
+        send(res, 200, STATIC_FILES[pathname], fs.readFileSync(staticFile));
+        return;
+      }
     }
-  }
-}
-
-function renderTeamCard(team) {
-  var color = /^[0-9a-f]{6}$/i.test(team.color) ? "#" + team.color : "var(--field)";
-  var fav = isFavoriteName(team.name);
-  return '<div class="team-card-wrap">' +
-    '<button class="team-card" data-key="' + esc(teamKey(team)) + '" style="border-left-color: ' + color + '">' +
-    '<span class="team-card-top">' +
-    (team.logo ? '<img class="team-logo" src="' + esc(team.logo) + '" alt="" loading="lazy" draggable="false" data-hide>' : "") +
-    '<span class="team-card-name">' + esc(team.name) + "</span></span>" +
-    '<span class="team-card-conf">' + esc(team.conf) + "</span></button>" +
-    '<button class="fav-toggle' + (fav ? " on" : "") + '" data-fav="' + esc(team.name) + '" data-key="' + esc(teamKey(team)) +
-    '" aria-pressed="' + (fav ? "true" : "false") + '" aria-label="' + (fav ? "Remove " : "Add ") + esc(team.name) +
-    (fav ? " from" : " to") + ' favorites">' + (fav ? "★" : "☆") + "</button></div>";
-}
-
-// Draws a SWAC section and a MEAC section, one after the other
-function renderTeams() {
-  var html = "";
-
-  $("teams-status").textContent = tv.teams.length + " teams \u00B7 tap a team for its schedule and roster";
-
-  ["SWAC", "MEAC"].forEach(function (conf) {
-    var list = tv.teams.filter(function (t) { return t.conf === conf; });
-
-    html += '<section class="conf-section">' +
-      '<h2 class="conf-heading">' + conf +
-      '<span class="conf-count">' + list.length + (list.length === 1 ? " team" : " teams") + "</span></h2>";
-
-    if (list.length === 0) {
-      html += '<p class="muted">No ' + conf + " teams were found for this sport.</p>";
-    } else {
-      html += '<div class="teams-grid">' + list.map(renderTeamCard).join("") + "</div>";
-    }
-
-    html += "</section>";
-  });
-
-  $("teams-sections").innerHTML = html;
-}
-
-function openTeam(team) {
-  tv.team = team;
-  tv.schedule = null;
-  tv.season = null;
-  tv.currentSeason = 0;
-  tv.roster = null;
-
-  $("teams-list-panel").hidden = true;
-  $("team-panel").hidden = false;
-  $("team-title").textContent = team.fullName;
-  var bigLogo = $("team-logo");
-  if (team.logo) { bigLogo.hidden = false; bigLogo.src = team.logo; } else { bigLogo.hidden = true; bigLogo.removeAttribute("src"); }
-  $("team-conf-tag").textContent = team.conf;
-  updateFollowButton();
-  $("roster-search").value = "";
-  $("team-schedule-body").innerHTML = "";
-  $("roster-body").innerHTML = "";
-  $("coaches-body").innerHTML = "";
-  window.scrollTo(0, 0);
-
-  showDetailTab("schedule");
-  saveNav();
-}
-
-function showDetailTab(name) {
-  tv.detailTab = name;
-  saveNav();
-  setActiveIn("detail-tabs", "data-ttab", name);
-  $("schedule-pane").hidden = name !== "schedule";
-  $("roster-pane").hidden = name !== "roster";
-  $("coaches-pane").hidden = name !== "coaches";
-
-  if (name === "schedule") loadScheduleTab();
-  else if (name === "coaches") loadCoachesTab();
-  else loadRosterTab();
-}
-
-async function loadScheduleTab() {
-  if (tv.schedule) { renderSchedule(); return; }
-
-  var team = tv.team;
-  var request = ++tv.scheduleRequest;
-  $("team-schedule-body").innerHTML = skelRows(3, 6);
-  $("team-schedule-status").textContent = "Loading schedule\u2026";
-
-  try {
-    var ready = await resolveTeam(team);
-    if (request !== tv.scheduleRequest || tv.team !== team) return;
-
-    var games = await loadSchedule(state.sport, ready.id, false, tv.season);
-    if (request !== tv.scheduleRequest || tv.team !== team) return;
-    if (!tv.season && !tv.currentSeason) tv.currentSeason = games.seasonYear || guessCurrentSeason(state.sport);
-    tv.schedule = games;
-  } catch (error) {
-    console.error(error);
-    if (request !== tv.scheduleRequest || tv.team !== team) return;
-    $("team-schedule-body").innerHTML = "";
-    $("team-schedule-status").textContent = "Could not load this schedule (" + error.message + ").";
-    return;
-  }
-
-  renderSchedule();
-}
-
-function renderSchedule() {
-  var games = tv.schedule;
-  renderSeasonPicker(games);
-
-  if (!games || games.length === 0) {
-    $("team-schedule-status").textContent = tv.season && tv.season !== tv.currentSeason
-      ? "No schedule is available for the " + seasonLabel(state.sport, tv.season) + " season."
-      : "No schedule is available for this team yet.";
-    $("team-schedule-body").innerHTML = "";
-    return;
-  }
-
-  var wins = games.filter(function (g) { return g.result === "W"; }).length;
-  var losses = games.filter(function (g) { return g.result === "L"; }).length;
-  $("team-schedule-status").textContent =
-    games.length + " games \u00B7 Results so far: " + wins + "-" + losses;
-
-  var nextGame = games.find(function (g) { return g.status !== "final"; });
-
-  $("team-schedule-body").innerHTML = games.map(function (game) {
-    var date = new Date(game.startMs);
-    var dateText = date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-
-    var where = game.homeAway === "away" ? "@" : "vs";
-    if (game.neutral) where += " (N)";
-
-    var resultCell;
-    if (game.status === "final") {
-      var cls = game.result === "W" ? "win" : "loss";
-      resultCell = '<span class="result ' + cls + '">' + esc(game.result || "-") + "</span> " + esc(game.scoreLine);
-    } else if (game.status === "live") {
-      resultCell = '<span class="result live">' + esc(game.statusText || "LIVE") + "</span> " + esc(game.scoreLine);
-    } else if (game.timeValid) {
-      resultCell = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    } else {
-      resultCell = "TBD";
-    }
-
-    return '<tr class="clickable ' + (game === nextGame ? "next-game" : "") + '" data-game="' + esc(game.id) + '">' +
-      "<td>" + esc(dateText) + "</td>" +
-      "<td>" + esc(where) + " " + esc(game.opponent) + "</td>" +
-      "<td>" + resultCell + "</td></tr>";
-  }).join("");
-}
-
-async function loadRosterTab() {
-  if (tv.roster) { renderRoster(); return; }
-
-  var team = tv.team;
-  var request = ++tv.rosterRequest;
-  $("roster-body").innerHTML = skelRows(7, 8);
-  $("roster-status").textContent = "Loading roster\u2026";
-
-  try {
-    var ready = await resolveTeam(team);
-    if (request !== tv.rosterRequest || tv.team !== team) return;
-
-    var players = await loadRoster(state.sport, ready.id);
-    if (request !== tv.rosterRequest || tv.team !== team) return;
-    tv.roster = players;
-  } catch (error) {
-    console.error(error);
-    if (request !== tv.rosterRequest || tv.team !== team) return;
-    $("roster-body").innerHTML = "";
-    $("roster-status").textContent = "Could not load this roster (" + error.message + ").";
-    return;
-  }
-
-  renderRoster();
-}
-
-async function loadCoachesTab() {
-  var team = tv.team;
-  var request = ++tv.coachRequest;
-  $("coaches-body").innerHTML = skelRows(2, 4);
-  $("coaches-status").textContent = "Loading coaches\u2026";
-
-  try {
-    var ready = await resolveTeam(team);
-    if (request !== tv.coachRequest || tv.team !== team) return;
-    var coaches = await staffFor(state.sport, team);
-    if (!coaches) coaches = await loadCoaches(state.sport, ready.id);
-    if (request !== tv.coachRequest || tv.team !== team) return;
-
-    if (coaches.length === 0) {
-      $("coaches-body").innerHTML = "";
-      $("coaches-status").textContent = "No coaches are listed for this team yet.";
+    if (pathname === "/" || pathname === "/index.html") {
+      servePage(res, "index.html", function (html) {
+        if (html.indexOf("/fan-talk") !== -1) return html;
+        return html.replace(TEAMS_BUTTON, function () { return TEAMS_BUTTON + FAN_LINK; });
+      });
       return;
     }
-    $("coaches-status").textContent = coaches.length + (coaches.length === 1 ? " coach" : " coaches");
-    $("coaches-body").innerHTML = coaches.map(function (c) {
-      return '<tr><td><span class="player-cell"><span class="avatar">' + esc(initialsOf(c.name)) +
-        (c.photo ? '<img src="' + esc(c.photo) + '" alt="" loading="lazy" draggable="false" data-hide>' : "") + "</span>" +
-        "<span>" + esc(c.name) + "</span></span></td><td>" + esc(c.role) + "</td></tr>";
-    }).join("");
-  } catch (error) {
-    console.error(error);
-    if (request !== tv.coachRequest || tv.team !== team) return;
-    $("coaches-body").innerHTML = "";
-    $("coaches-status").textContent = "Could not load the coaches (" + error.message + ").";
-  }
-}
 
-function renderRoster() {
-  if (!tv.roster || tv.roster.length === 0) {
-    $("roster-status").textContent = "No roster is available for this team yet.";
-    $("roster-body").innerHTML = "";
-    return;
-  }
-
-  var search = $("roster-search").value.trim().toLowerCase();
-  var players = tv.roster.filter(function (p) { return p.name.toLowerCase().indexOf(search) !== -1; });
-
-  $("roster-status").textContent = players.length + (players.length === 1 ? " player" : " players");
-
-  $("roster-body").innerHTML = players.map(function (p) {
-    return "<tr><td>" + esc(p.jersey) + "</td>" +
-      '<td><span class="player-cell"><span class="avatar">' + esc(initialsOf(p.name)) +
-      (p.photo ? '<img src="' + esc(p.photo) + '" alt="" loading="lazy" draggable="false" data-hide>' : "") + "</span>" +
-      '<button class="player-link" data-id="' + esc(p.id) + '">' + esc(p.name) + "</button></span></td>" +
-      "<td>" + esc(p.position) + "</td><td>" + esc(p.year) + "</td>" +
-      '<td class="hide-sm">' + esc(p.height) + '</td><td class="hide-sm">' + esc(p.weight) + "</td>" +
-      '<td class="hide-sm">' + esc(p.hometown) + "</td></tr>";
-  }).join("");
-}
-
-
-/* ---------- 8. STANDINGS PAGE ---------- */
-var sv = {
-  data: null,        // the most recent standings shown
-  cache: {},         // sport -> { time, data }
-  request: 0         // used to ignore outdated responses
-};
-
-// Adds up one team's finished games
-function buildRecord(games, conf) {
-  var rec = { w: 0, l: 0, cw: 0, cl: 0, pf: 0, pa: 0, streak: "" };
-
-  var finals = games
-    .filter(function (g) { return g.status === "final" && (g.result === "W" || g.result === "L"); })
-    .sort(function (a, b) { return a.startMs - b.startMs; });
-
-  finals.forEach(function (g) {
-    var won = g.result === "W";
-    if (won) rec.w++; else rec.l++;
-    if (g.oppConf && g.oppConf === conf) {
-      if (won) rec.cw++; else rec.cl++;
-    }
-    rec.pf += g.pf;
-    rec.pa += g.pa;
-  });
-
-  // Current streak: count back from the most recent game
-  var last = null;
-  var run = 0;
-  for (var i = finals.length - 1; i >= 0; i--) {
-    var r = finals[i].result;
-    if (last === null) { last = r; run = 1; }
-    else if (r === last) { run++; }
-    else { break; }
-  }
-  rec.streak = last ? last + run : "";
-
-  return rec;
-}
-
-function winPct(w, l) {
-  return w + l > 0 ? w / (w + l) : 0;
-}
-
-// Best team first: conference record, then overall record
-function standingsSort(a, b) {
-  if (a.ok !== b.ok) return a.ok ? -1 : 1;
-  if (!a.ok) return a.name.localeCompare(b.name);
-
-  return (winPct(b.rec.cw, b.rec.cl) - winPct(a.rec.cw, a.rec.cl)) ||
-         (b.rec.cw - a.rec.cw) ||
-         (winPct(b.rec.w, b.rec.l) - winPct(a.rec.w, a.rec.l)) ||
-         (b.rec.w - a.rec.w) ||
-         a.name.localeCompare(b.name);
-}
-
-async function loadStandings(sport, force) {
-  var cached = sv.cache[sport];
-  if (!force && cached && Date.now() - cached.time < 120000) return cached.data;
-
-  // Every SWAC/MEAC team: live ones first, then any built-in team that is missing
-  var notes = [];
-  var live = await loadTeams(sport, notes);
-  var combined = live.slice();
-
-  fallbackTeamList(sport).forEach(function (builtIn) {
-    if (!live.some(function (t) { return sameTeam(t, builtIn); })) combined.push(builtIn);
-  });
-
-  // Read the schedules of the teams we already know (this also helps find the rest)
-  await Promise.allSettled(live.map(function (t) { return fetchScheduleJson(sport, t.id, force); }));
-
-  var rows = await Promise.all(combined.map(async function (orig) {
-    var row = { name: orig.name, conf: orig.conf, team: orig, ok: false, rec: null };
-    try {
-      var ready = await resolveTeam(orig);
-      var games = await loadSchedule(sport, ready.id, false);
-      row.rec = buildRecord(games, orig.conf);
-      row.ok = true;
-    } catch (error) {
-      console.warn("Standings: no data for " + orig.name, error);
-    }
-    return row;
-  }));
-
-  var data = {
-    rows: rows,
-    total: rows.length,
-    okCount: rows.filter(function (r) { return r.ok; }).length,
-    loadedAt: new Date()
-  };
-
-  if (data.okCount > 0) sv.cache[sport] = { time: Date.now(), data: data };
-  return data;
-}
-
-async function openStandings(force) {
-  var request = ++sv.request;
-  var sport = state.sport;
-
-  $("standings-status").textContent = "Calculating standings from every team's results\u2026";
-  $("standings-note").textContent = "";
-  $("standings-sections").innerHTML = skeletonStandings();
-
-  var data = null;
-  try {
-    data = await loadStandings(sport, force);
-  } catch (error) {
-    console.error(error);
-  }
-
-  if (request !== sv.request || state.sport !== sport || state.view !== "standings") return;
-
-  sv.data = data;
-  renderStandings();
-}
-
-function renderStandingsRow(r, index) {
-  var star = isFavoriteName(r.name) ? ' <span class="fav-star" title="Your team">\u2605</span>' : "";
-
-  if (!r.ok) {
-    return '<tr class="pending"><td><span class="rank">\u2013</span>' + esc(r.name) + "</td>" +
-      '<td colspan="5">Data not available</td></tr>';
-  }
-
-  var rec = r.rec;
-  var leader = index === 0 && rec.cw + rec.cl > 0;
-  var streakClass = rec.streak.charAt(0) === "W" ? "streak-w" : (rec.streak.charAt(0) === "L" ? "streak-l" : "");
-
-  return '<tr class="clickable' + (leader ? " leader" : "") + '" data-key="' + esc(teamKey(r.team)) + '">' +
-    '<td><span class="rank">' + (index + 1) + "</span>" + esc(r.name) + star + "</td>" +
-    "<td>" + rec.cw + "-" + rec.cl + "</td>" +
-    "<td>" + rec.w + "-" + rec.l + "</td>" +
-    '<td class="hide-sm">' + rec.pf + "</td>" +
-    '<td class="hide-sm">' + rec.pa + "</td>" +
-    '<td class="' + streakClass + '">' + esc(rec.streak || "\u2013") + "</td></tr>";
-}
-
-// Which SWAC division is this team in? Returns "East", "West", or null.
-function divisionOf(name) {
-  var n = normalize(name);
-  var divs = CONFIG.swacDivisions;
-  for (var division in divs) {
-    for (var i = 0; i < divs[division].length; i++) {
-      if (aliasesFor(divs[division][i]).indexOf(n) !== -1) return division;
-    }
-  }
-  return null;
-}
-
-function standingsTableHtml(list) {
-  return '<div class="table-wrap"><table class="standings-table"><thead><tr>' +
-    '<th>Team</th><th>Conf</th><th>Overall</th><th class="hide-sm">PF</th><th class="hide-sm">PA</th><th>Strk</th>' +
-    "</tr></thead><tbody>" +
-    list.map(function (r, i) { return renderStandingsRow(r, i); }).join("") +
-    "</tbody></table></div>";
-}
-
-function divisionBlock(title, list) {
-  var body = list.length === 0
-    ? '<p class="muted">No teams found.</p>'
-    : standingsTableHtml(list);
-
-  return '<div class="division"><h3 class="division-title">' + esc(title) +
-    '<span class="conf-count"> ' + list.length + (list.length === 1 ? " team" : " teams") +
-    "</span></h3>" + body + "</div>";
-}
-
-function renderStandings() {
-  var d = sv.data;
-
-  if (!d || d.okCount === 0) {
-    $("standings-status").textContent = "";
-    $("standings-note").textContent = "";
-    $("standings-sections").innerHTML =
-      '<p class="empty">Standings could not be calculated right now. Press Refresh to try again.</p>';
-    return;
-  }
-
-  var useDivisions = CONFIG.divisionSports.indexOf(state.sport) !== -1;
-  var html = "";
-
-  ["SWAC", "MEAC"].forEach(function (conf) {
-    var list = d.rows.filter(function (r) { return r.conf === conf; }).sort(standingsSort);
-
-    html += '<section class="conf-section"><h2 class="conf-heading">' + conf +
-      '<span class="conf-count">' + list.length + (list.length === 1 ? " team" : " teams") + "</span></h2>";
-
-    if (list.length === 0) {
-      html += '<p class="muted">No ' + conf + " teams were found for this sport.</p>";
-    } else if (conf === "SWAC" && useDivisions) {
-      var east = list.filter(function (r) { return divisionOf(r.name) === "East"; });
-      var west = list.filter(function (r) { return divisionOf(r.name) === "West"; });
-      var other = list.filter(function (r) {
-        var dv = divisionOf(r.name);
-        return dv !== "East" && dv !== "West";
-      });
-
-      html += '<div class="division-grid">' +
-        divisionBlock("SWAC East", east) + divisionBlock("SWAC West", west) + "</div>";
-      if (other.length > 0) html += divisionBlock("Other SWAC teams", other);
-    } else {
-      html += standingsTableHtml(list);
-    }
-
-    html += "</section>";
-  });
-
-  $("standings-sections").innerHTML = html;
-
-  $("standings-status").textContent = d.okCount + " of " + d.total + " teams \u00B7 updated " +
-    d.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-
-  var note = "Standings are calculated from game results, so they are not official league standings. " +
-    "Conference record counts games between teams in the same conference. " +
-    "For official standings and tiebreakers, check swac.org and meacsports.com.";
-  if (useDivisions) note += " SWAC teams are ranked within their division by conference record, then overall record.";
-  if (state.sport === "basketball" || state.sport === "wbb") note += " Conference tournament games are included in the conference record.";
-  $("standings-note").textContent = note;
-}
-
-
-/* ---------- HOME PAGE ---------- */
-var hv = { request: 0, sport: "", games: null, gamesError: false, standings: undefined };
-var SPORT_NAMES = { football: "Football", basketball: "Men\u2019s basketball", wbb: "Women\u2019s basketball" };
-
-// A few games: your teams first, then live, then coming up, then recent finals
-function pickHomeGames(all) {
-  function group(g) { return g.status === "live" ? 0 : (g.status === "scheduled" ? 1 : 2); }
-  return all.slice().sort(function (a, b) {
-    var fa = isFavGame(a) ? 0 : 1, fb = isFavGame(b) ? 0 : 1;
-    if (fa !== fb) return fa - fb;
-    var ga = group(a), gb = group(b);
-    if (ga !== gb) return ga - gb;
-    return ga === 2 ? b.startMs - a.startMs : a.startMs - b.startMs;
-  }).slice(0, 3);
-}
-
-function drawHomeGames() {
-  var box = $("home-games");
-  if (hv.games === null) {
-    $("home-games-sub").textContent = SPORT_NAMES[hv.sport] || "";
-    box.innerHTML = skeletonCards(3);
-    return;
-  }
-  $("home-games-sub").textContent = (SPORT_NAMES[hv.sport] || "") + " \u00B7 " + weekRangeLabel(startOfWeek(new Date()));
-  if (hv.gamesError) {
-    box.innerHTML = '<p class="empty">Could not load games. Check your connection and try again.</p>';
-    return;
-  }
-  var picked = pickHomeGames(hv.games);
-  box.innerHTML = picked.length === 0
-    ? '<p class="empty">No games found for this week.</p>'
-    : '<div class="cards">' + picked.map(renderCard).join("") + "</div>";
-}
-
-function homeRowHtml(r, index) {
-  var star = isFavoriteName(r.name) ? ' <span class="fav-star" title="Your team">\u2605</span>' : "";
-  return '<tr class="clickable" data-key="' + esc(teamKey(r.team)) + '">' +
-    '<td><span class="rank">' + (index + 1) + "</span>" + esc(r.name) + star + "</td>" +
-    '<td class="num">' + r.rec.cw + "-" + r.rec.cl + "</td>" +
-    '<td class="num">' + r.rec.w + "-" + r.rec.l + "</td></tr>";
-}
-
-function drawHomeStandings() {
-  var box = $("home-standings");
-  var d = hv.standings;
-  if (d === undefined) {
-    $("home-standings-sub").textContent = "";
-    box.innerHTML = skeletonStandings();
-    return;
-  }
-  if (!d || d.okCount === 0) {
-    $("home-standings-sub").textContent = "";
-    box.innerHTML = '<p class="empty">Standings could not be calculated right now.</p>';
-    return;
-  }
-  $("home-standings-sub").textContent = "Top 5 by conference record";
-  var html = "";
-  ["SWAC", "MEAC"].forEach(function (conf) {
-    var list = d.rows.filter(function (r) { return r.conf === conf && r.ok; }).sort(standingsSort).slice(0, 5);
-    html += '<div class="home-conf"><h3>' + conf + "</h3>";
-    if (list.length === 0) html += '<p class="muted">No ' + conf + " teams found.</p>";
-    else html += '<table class="home-table"><thead><tr><th>Team</th><th class="num">Conf</th><th class="num">Overall</th></tr></thead><tbody>' +
-      list.map(homeRowHtml).join("") + "</tbody></table>";
-    html += "</div>";
-  });
-  box.innerHTML = html;
-}
-
-function renderHome() {
-  var request = ++hv.request;
-  var sport = state.sport;
-  hv.sport = sport;
-  hv.games = null;
-  hv.gamesError = false;
-  hv.standings = undefined;
-  drawHomeGames();
-  drawHomeStandings();
-
-  loadWeek(sport, startOfWeek(new Date()), false).then(function (result) {
-    if (request !== hv.request) return;
-    hv.games = result.games || [];
-    hv.gamesError = result.source === "error";
-    drawHomeGames();
-  }).catch(function () {
-    if (request !== hv.request) return;
-    hv.games = [];
-    hv.gamesError = true;
-    drawHomeGames();
-  });
-
-  loadStandings(sport, false).then(function (data) {
-    if (request !== hv.request) return;
-    hv.standings = data;
-    drawHomeStandings();
-  }).catch(function () {
-    if (request !== hv.request) return;
-    hv.standings = null;
-    drawHomeStandings();
-  });
-}
-
-
-/* ---------- 9. GAME POP-UP (box score) ---------- */
-var gv = {
-  data: null,
-  ordered: [],       // box score teams, away first
-  tabs: [],          // [{ key, label }]
-  tab: "",
-  players: {},       // id -> basic info, used when a name is clicked
-  request: 0
-};
-
-// Stops the page behind a pop-up from scrolling
-function syncModalLock() {
-  document.body.classList.toggle("modal-open", !$("game-modal").hidden || !$("player-modal").hidden);
-}
-
-async function openGame(gameId) {
-  var request = ++gv.request;
-  gv.data = null;
-  gv.players = {};
-
-  $("game-head").innerHTML = '<p class="muted">Loading game\u2026</p>';
-  $("game-tabs").innerHTML = "";
-  $("game-body").innerHTML = "";
-  $("game-modal").hidden = false;
-  syncModalLock();
-
-  var data;
-  try {
-    data = await loadGameSummary(state.sport, gameId);
-  } catch (error) {
-    console.error(error);
-    if (request !== gv.request) return;
-    $("game-head").innerHTML = '<p class="muted">Could not load this game (' + esc(error.message) + ").</p>";
-    return;
-  }
-
-  if (request !== gv.request || $("game-modal").hidden) return;
-
-  gv.data = data;
-  renderGameHead();
-  buildGameTabs();
-  renderGameBody();
-}
-
-function renderGameHead() {
-  var d = gv.data;
-
-  if (d.teams.length === 0) {
-    $("game-head").innerHTML = "<h3>Game details</h3>";
-    return;
-  }
-
-  var teamsHtml = d.teams.map(function (t) {
-    return '<div class="gh-team ' + (t.winner ? "winner" : "") + '"><span>' + esc(t.name) +
-      '</span><span class="gh-score">' + esc(t.score) + "</span></div>";
-  }).join("");
-
-  var bits = [];
-  if (d.statusText) bits.push(d.statusText);
-  if (d.date) {
-    var when = new Date(d.date);
-    if (!isNaN(when.getTime())) {
-      bits.push(when.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" }));
-    }
-  }
-  if (d.venue) bits.push(d.venue);
-
-  var lineHtml = "";
-  var periods = Math.max.apply(null, d.teams.map(function (t) { return t.lines.length; }).concat([0]));
-  if (periods > 0) {
-    var head = "";
-    for (var i = 0; i < periods; i++) head += "<th>" + periodLabel(state.sport, i) + "</th>";
-
-    var rows = d.teams.map(function (t) {
-      var cells = "";
-      for (var j = 0; j < periods; j++) cells += "<td>" + esc(t.lines[j] !== undefined ? t.lines[j] : "") + "</td>";
-      return "<tr><td>" + esc(t.name) + "</td>" + cells + "<td><strong>" + esc(t.score) + "</strong></td></tr>";
-    }).join("");
-
-    lineHtml = '<div class="table-wrap"><table class="linescore"><thead><tr><th></th>' + head +
-      "<th>T</th></tr></thead><tbody>" + rows + "</tbody></table></div>";
-  }
-
-  $("game-head").innerHTML =
-    '<div class="gh-teams">' + teamsHtml + "</div>" +
-    '<p class="muted">' + esc(bits.join(" \u00B7 ")) + "</p>" + lineHtml;
-}
-
-// Puts the box score teams in away-then-home order
-function orderBox(data) {
-  var ordered = [];
-  data.teams.forEach(function (t) {
-    var found = data.box.find(function (b) { return b.teamId === t.id; });
-    if (found && ordered.indexOf(found) === -1) ordered.push(found);
-  });
-  data.box.forEach(function (b) {
-    if (ordered.indexOf(b) === -1) ordered.push(b);
-  });
-  return ordered;
-}
-
-function buildGameTabs() {
-  var d = gv.data;
-  gv.ordered = orderBox(d);
-  gv.tabs = gv.ordered.map(function (b, i) { return { key: "t" + i, label: b.teamName }; });
-  if (d.teamStats.length > 0) gv.tabs.push({ key: "stats", label: "Team stats" });
-  gv.tab = gv.tabs.length > 0 ? gv.tabs[0].key : "";
-
-  $("game-tabs").innerHTML = gv.tabs.map(function (t) {
-    return '<button class="subtab ' + (t.key === gv.tab ? "active" : "") + '" data-gtab="' + t.key + '">' + esc(t.label) + "</button>";
-  }).join("");
-}
-
-function renderTeamBox(b) {
-  var html = "";
-  var showTitles = b.groups.length > 1;
-
-  b.groups.forEach(function (group) {
-    if (group.players.length === 0) return;
-
-    var count = group.labels.length;
-    var head = group.labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
-
-    var rows = group.players.map(function (p) {
-      if (p.id) {
-        gv.players[p.id] = {
-          id: p.id, name: p.name, jersey: p.jersey,
-          positionName: p.position, teamName: b.teamName
-        };
-      }
-
-      var nameCell = p.id
-        ? '<button class="player-link" data-pid="' + esc(p.id) + '">' + esc(p.name) + "</button>"
-        : esc(p.name);
-      var pos = p.position ? '<span class="pos">' + esc(p.position) + "</span>" : "";
-
-      var cells;
-      if (p.stats.length > 0) {
-        cells = p.stats.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("");
-      } else {
-        cells = '<td colspan="' + Math.max(count, 1) + '" class="muted">' +
-          (p.dnp ? "DNP" + (p.reason ? " \u2013 " + esc(p.reason) : "") : "\u2013") + "</td>";
-      }
-
-      return "<tr><td>" + nameCell + pos + "</td>" + cells + "</tr>";
-    }).join("");
-
-    var totals = "";
-    if (group.totals.length > 0) {
-      totals = '<tr class="total-row"><th>Team</th>' +
-        group.totals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>";
-    }
-
-    html += (showTitles && group.title ? "<h4>" + esc(group.title) + "</h4>" : "") +
-      '<div class="table-wrap"><table class="box-table"><thead><tr><th>Player</th>' + head +
-      "</tr></thead><tbody>" + rows + totals + "</tbody></table></div>";
-  });
-
-  return html || '<p class="muted">No player stats are available for this team.</p>';
-}
-
-function renderTeamStats() {
-  var d = gv.data;
-  if (d.teamStats.length === 0) return '<p class="muted">No team stats are available.</p>';
-
-  // Put the teams in the same order as the scoreboard (away first)
-  var list = d.teamStats.slice();
-  list.sort(function (a, b) {
-    function rank(t) {
-      var idx = d.teams.findIndex(function (x) { return x.id === t.teamId; });
-      return idx === -1 ? 99 : idx;
-    }
-    return rank(a) - rank(b);
-  });
-
-  var first = list[0];
-  var second = list[1];
-
-  var rows = first.stats.map(function (s) {
-    var match = second ? second.stats.find(function (x) { return x.label === s.label; }) : null;
-    return "<tr><td>" + esc(s.label) + "</td><td>" + esc(s.value) + "</td><td>" + esc(match ? match.value : "") + "</td></tr>";
-  }).join("");
-
-  return '<div class="table-wrap"><table class="box-table"><thead><tr><th>Stat</th><th>' +
-    esc(first.teamName) + "</th><th>" + esc(second ? second.teamName : "") + "</th></tr></thead><tbody>" +
-    rows + "</tbody></table></div>";
-}
-
-function renderGameBody() {
-  var d = gv.data;
-  var html;
-
-  if (gv.tabs.length === 0) {
-    html = d.state === "pre"
-      ? '<p class="muted">This game has not started yet. Stats will appear once it begins.</p>'
-      : '<p class="muted">A box score is not available for this game.</p>';
-  } else if (gv.tab === "stats") {
-    html = renderTeamStats();
-  } else {
-    var index = parseInt(gv.tab.slice(1), 10);
-    html = renderTeamBox(gv.ordered[index]);
-  }
-
-  $("game-body").innerHTML = html;
-}
-
-function closeGame() {
-  $("game-modal").hidden = true;
-  syncModalLock();
-}
-
-
-/* ---------- 10. PLAYER POP-UP ---------- */
-var pv = {
-  info: null,
-  tab: "games",
-  split: "pass",
-  log: null, overview: null, history: null,
-  request: 0
-};
-
-function ordinal(n) {
-  n = parseInt(n, 10);
-  if (!n || n < 1) return "";
-  var v = n % 100, suffix = (v >= 11 && v <= 13) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
-  return n + suffix + " year";
-}
-
-// Class and year shown in the pop-up. Fills gaps (e.g. players opened from a box score) from the athlete profile.
-var athleteBioCache = {};
-async function loadAthleteBio(sport, id) {
-  var key = sport + ":" + id;
-  if (athleteBioCache[key]) return athleteBioCache[key];
-  var json = await fetchJson(CONFIG.athleteApi + leagueOf(sport) + "/athletes/" + id);
-  var a = (json && json.athlete) || json || {};
-  var birth = a.birthPlace || {};
-  var bio = {
-    year: (a.experience && a.experience.displayValue) || "",
-    yearNum: (a.experience && a.experience.years) || "",
-    height: a.displayHeight || "",
-    weight: a.displayWeight || "",
-    positionName: (a.position && (a.position.displayName || a.position.abbreviation)) || "",
-    hometown: [birth.city, birth.state].filter(Boolean).join(", "),
-    // true only when the feed clearly says the player is no longer active
-    former: a.active === false || /inactive|former|graduat|retire/i.test(String((a.status && (a.status.name || a.status.type)) || ""))
-  };
-  athleteBioCache[key] = bio;
-  return bio;
-}
-
-function bioLinesHtml(info) {
-  var htwt = [info.height, info.weight].filter(Boolean).join(", ");
-  function row(label, value) {
-    return value ? "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>" : "";
-  }
-  var rows = row("Class", info.year) + row("Ht/Wt", htwt) + row("Birthplace", info.hometown);
-  return rows ? "<dl>" + rows + "</dl>" : "";
-}
-
-function subLine(info) {
-  return [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
-}
-
-function bioGridHtml(info) {
-  return bioItem("Class", info.year) + bioItem("Height", info.height) + bioItem("Weight", info.weight) + bioItem("Hometown", info.hometown);
-}
-
-function bioItem(label, value) {
-  if (!value) return "";
-  return "<div><dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd></div>";
-}
-
-function renderStatsTable(stats) {
-  if (!stats) return "";
-
-  var head = stats.labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
-  var rows = stats.rows.map(function (row) {
-    var cells = row.values.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("");
-    return '<tr><th scope="row">' + esc(row.name) + "</th>" + cells + "</tr>";
-  }).join("");
-
-  return "<h4>" + esc(stats.title) + "</h4>" +
-    '<div class="table-wrap"><table class="stats-table"><thead><tr><th></th>' + head +
-    "</tr></thead><tbody>" + rows + "</tbody></table></div>";
-}
-
-// Column labels, or generic ones if the data doesn't line up
-function columnLabels(labels, rows) {
-  var widest = rows.reduce(function (m, r) { return Math.max(m, r.stats.length); }, 0);
-  if (labels.length === widest) return labels;
-
-  var generic = [];
-  for (var i = 0; i < widest; i++) generic.push("Stat " + (i + 1));
-  return generic;
-}
-
-// Game-by-game tab
-function renderGameLog(log) {
-  if (!log || log.sections.length === 0) {
-    return '<p class="muted">No games have been recorded for this player this season yet.</p>';
-  }
-
-  var html = "";
-  if (log.season) html += '<p class="muted">Season: ' + esc(log.season) + "</p>";
-
-  log.sections.forEach(function (section) {
-    section.groups.forEach(function (group) {
-      var labels = columnLabels(group.labels, group.rows);
-      var head = labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
-
-      var rows = group.rows.map(function (r) {
-        var cells = r.stats.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("");
-        var result = (r.result ? r.result + " " : "") + r.score;
-        return "<tr><td>" + esc(shortDate(r.date)) + "</td>" +
-          "<td>" + esc((r.atVs ? r.atVs + " " : "") + r.opp) + "</td>" +
-          "<td>" + esc(result) + "</td>" + cells + "</tr>";
-      }).join("");
-
-      html += "<h4>" + esc(section.title + (group.title ? " \u00B7 " + group.title : "")) + "</h4>" +
-        '<div class="table-wrap"><table class="log-table"><thead><tr><th>Date</th><th>Opponent</th><th>Result</th>' +
-        head + "</tr></thead><tbody>" + rows + "</tbody></table></div>";
-    });
-  });
-
-  return html;
-}
-
-// Season totals tab
-function renderSeasonTotals(log, overview, history) {
-  var html = renderSeasonHistory(history);
-
-  if (log && log.sections.length > 0) {
-    if (log.season) html += '<p class="muted">Season: ' + esc(log.season) + "</p>";
-    var anyCalculated = false;
-
-    log.sections.forEach(function (section) {
-      section.groups.forEach(function (group) {
-        var labels = columnLabels(group.labels, group.rows);
-        var useSource = group.totals && group.totals.length === labels.length;
-        var totals = useSource ? group.totals : calcTotals(labels, group.rows);
-        if (!useSource) anyCalculated = true;
-
-        var head = labels.map(function (l) { return "<th>" + esc(l) + "</th>"; }).join("");
-        var cells = totals.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("");
-        var rowLabel = (useSource ? "Season totals" : "Totals") + " (" + group.rows.length +
-          (group.rows.length === 1 ? " game)" : " games)");
-
-        html += "<h4>" + esc(section.title + (group.title ? " \u00B7 " + group.title : "")) + "</h4>" +
-          '<div class="table-wrap"><table class="log-table"><thead><tr><th>' + "</th>" + head +
-          '</tr></thead><tbody><tr class="total-row"><th>' + esc(rowLabel) + "</th>" + cells +
-          "</tr></tbody></table></div>";
-      });
-    });
-
-    if (anyCalculated) {
-      html += '<p class="note">Totals are added up from the games listed. Percentages and averages show a dash.</p>';
-    }
-  }
-
-  if (overview) {
-    html += renderStatsTable({ title: "Season summary", labels: overview.labels, rows: overview.rows });
-  }
-
-  return html || '<p class="muted">Season totals are not available for this player yet.</p>';
-}
-
-// Headline season totals under the name, chosen to match the player's position
-var QUICK_STATS = [
-  { test: /quarterback|^qb$/i, labels: ["CMP", "ATT", "YDS", "TD", "INT"] },
-  { test: /running|fullback|^rb$|^fb$/i, labels: ["CAR", "YDS", "TD", "REC"] },
-  { test: /receiver|tight end|^wr$|^te$/i, labels: ["REC", "YDS", "TD", "TGTS"] },
-  { test: /kicker|punter|^pk$|^k$|^p$/i, labels: ["FGM", "FGA", "XPM", "LNG", "NO", "PUNTS", "AVG"] },
-  { test: /linebacker|lineman|end|tackle|safety|back|^lb$|^dl$|^de$|^dt$|^db$|^cb$|^s$/i,
-    labels: ["TOT", "SOLO", "TFL", "SACK", "SACKS", "INT", "PD"] },
-  { test: /guard|center|forward|^g$|^f$|^c$/i, labels: ["PTS", "REB", "AST", "STL", "BLK"] }
-];
-
-function quickPicks(labels, totals, pref) {
-  var picks = [];
-  function good(i) { return totals[i] !== undefined && totals[i] !== "" && totals[i] !== "-" && totals[i] !== "\u2013"; }
-  if (pref) {
-    pref.forEach(function (want) {
-      var i = labels.indexOf(want);
-      if (i !== -1 && good(i)) picks.push([labels[i], totals[i]]);
-    });
-  } else {
-    labels.forEach(function (l, i) {
-      if (picks.length < 5 && good(i) && !/%/.test(l)) picks.push([l, totals[i]]);
-    });
-  }
-  return picks;
-}
-
-// Does this player have any games listed for the current season?
-function hasSeasonGames(log) {
-  return !!(log && log.sections && log.sections.some(function (section) {
-    return section.groups.some(function (group) { return group.rows && group.rows.length > 0; });
-  }));
-}
-
-function logSeasonYear(log) {
-  if (!log) return 0;
-  var text = [log.season].concat((log.sections || []).map(function (sec) { return sec.title; })).join(" ");
-  // Basketball seasons read like "2026-27": the season is named by its ending year
-  var span = text.match(/(20\d\d)\s*[-\u2013\/]\s*(\d\d)\b/);
-  if (span) return Math.floor(Number(span[1]) / 100) * 100 + Number(span[2]);
-  var m = text.match(/(20\d\d)/);
-  return m ? Number(m[1]) : 0;
-}
-
-function historyLatestYear(history) {
-  var latest = 0;
-  ((history && history.categories) || []).forEach(function (cat) {
-    cat.rows.forEach(function (r) { latest = Math.max(latest, parseInt(r.year, 10) || 0); });
-  });
-  return latest;
-}
-
-// A player who isn't on a current roster is "former" when the feed says so,
-// or when the latest season with games is before the current season.
-function isFormerPlayer(info, log, history) {
-  if (!info || info.current) return false;
-  var now = guessCurrentSeason(state.sport);
-  // Stats in the current season mean the player is still playing
-  if (logSeasonYear(log) >= now || historyLatestYear(history) >= now) return false;
-  if (info.former) return true;
-  var year = logSeasonYear(log);
-  return !!(year && year < now);
-}
-
-function quickTotals(log, positionName, history, former) {
-  var pref = null;
-  QUICK_STATS.some(function (q) { if (q.test.test(positionName || "")) { pref = q.labels; return true; } return false; });
-
-  var best = null;
-  var title = "";
-
-  if (former && history && history.categories) {
-    history.categories.forEach(function (cat) {
-      var totals = cat.totals && cat.totals.length === cat.labels.length
-        ? cat.totals
-        : calcTotals(cat.labels, cat.rows.map(function (r) { return { stats: r.values }; }));
-      var picks = quickPicks(cat.labels, totals, pref);
-      if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
-    });
-    title = state.sport !== "football" ? "Career averages" : "Career totals";
-  }
-
-  if (!best && hasSeasonGames(log)) {
-    log.sections.forEach(function (section) {
-      section.groups.forEach(function (group) {
-        var labels = columnLabels(group.labels, group.rows);
-        var useSource = group.totals && group.totals.length === labels.length;
-        var totals = useSource ? group.totals : calcTotals(labels, group.rows);
-        var picks = quickPicks(labels, totals, pref);
-        if (picks.length > 0 && (!best || picks.length > best.length)) best = picks;
-      });
-    });
-    var yr = logSeasonYear(log);
-    title = yr ? seasonLabel(state.sport, yr) + " season totals" : "Season totals";
-
-    // Basketball: show per-game averages instead of running totals
-    if (state.sport !== "football") {
-      var avg = null;
-      log.sections.forEach(function (section) {
-        section.groups.forEach(function (group) {
-          var labels = columnLabels(group.labels, group.rows);
-          var games = group.rows.length;
-          if (!games || labels.indexOf("PTS") === -1) return;
-          var sums = calcTotals(labels, group.rows);
-          var picks = [];
-          (pref || ["PTS", "REB", "AST", "STL", "BLK"]).forEach(function (want) {
-            var i = labels.indexOf(want);
-            var n = Number(sums[i]);
-            if (i !== -1 && isFinite(n) && sums[i] !== "\u2013") picks.push([want, (Math.round(n / games * 10) / 10).toFixed(1)]);
-          });
-          if (picks.length > 0 && (!avg || picks.length > avg.length)) avg = picks;
-        });
-      });
-      if (avg) {
-        best = avg;
-        title = (yr ? seasonLabel(state.sport, yr) + " " : "") + "season averages";
-      }
-    }
-  }
-
-  if (!best) return "";
-  return '<p class="quick-label">' + esc(title) + "</p><dl>" +
-    best.map(function (p) { return "<div><dt>" + esc(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>"; }).join("") + "</dl>";
-}
-
-// Quarterbacks: the feed lists passing and rushing columns side by side. Split them at the "CAR" column.
-function isQuarterback(info) {
-  return /quarterback|^qb$/i.test((info && info.positionName) || "");
-}
-
-function canSplitLog(log) {
-  if (!log || !log.sections) return false;
-  return log.sections.some(function (section) {
-    return section.groups.some(function (group) {
-      var labels = columnLabels(group.labels, group.rows);
-      var i = labels.indexOf("CAR");
-      return i > 0 && i < labels.length;
-    });
-  });
-}
-
-function splitLog(log, part) {
-  var copy = { season: log.season, sections: [] };
-  log.sections.forEach(function (section) {
-    var groups = [];
-    section.groups.forEach(function (group) {
-      var labels = columnLabels(group.labels, group.rows);
-      var cut = labels.indexOf("CAR");
-      if (cut <= 0) { if (part === "pass") groups.push(group); return; }
-      var from = part === "pass" ? 0 : cut;
-      var to = part === "pass" ? cut : labels.length;
-      groups.push({
-        title: group.title,
-        labels: labels.slice(from, to),
-        totals: group.totals && group.totals.length === labels.length ? group.totals.slice(from, to) : null,
-        rows: group.rows.map(function (r) {
-          var copyRow = {};
-          Object.keys(r).forEach(function (k) { copyRow[k] = r[k]; });
-          copyRow.stats = r.stats.slice(from, to);
-          return copyRow;
-        })
-      });
-    });
-    if (groups.length) copy.sections.push({ title: section.title, groups: groups });
-  });
-  return copy;
-}
-
-function renderPlayerBody() {
-  var log = pv.log;
-  var split = pv.info && isQuarterback(pv.info) && canSplitLog(log);
-  $("player-split").hidden = !split || pv.tab !== "games";
-  if (split) setActiveIn("player-split", "data-psplit", pv.split);
-  var shown = split ? splitLog(log, pv.split) : log;
-
-  if (pv.logFailed) {
-    $("player-games").innerHTML = '<p class="muted">Game-by-game stats could not be loaded (' + esc(pv.logFailed) + ").</p>";
-  } else {
-    $("player-games").innerHTML = renderGameLog(shown);
-  }
-  $("player-season").innerHTML = renderSeasonTotals(log, pv.overview, pv.history);
-}
-
-function setPlayerTab(name) {
-  pv.tab = name;
-  setActiveIn("player-tabs", "data-ptab", name);
-  $("player-games").hidden = name !== "games";
-  $("player-season").hidden = name !== "season";
-  if (name !== "games") $("player-split").hidden = true;
-  else if (pv.log && pv.info && isQuarterback(pv.info) && canSplitLog(pv.log)) $("player-split").hidden = false;
-}
-
-async function openPlayer(info) {
-  if (!info || !info.id) return;
-  pv.info = info;
-  pv.split = "pass"; pv.log = null; pv.overview = null; pv.history = null;
-  $("player-split").hidden = true;
-
-  var sub = [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
-
-  var photo = info.photo || headshotFor(state.sport, info.id);
-  // Players not on a current roster (for example, transfers): prefer the picture saved from their conference days
-  if (!info.current) photo = flagImg(String(photo || "").replace(/[?&]keep=1/, ""), "old");
-  $("player-head").innerHTML =
-    '<div class="player-head"><div class="player-number' + (photo ? " has-photo" : "") + '">' + esc(info.jersey || "-") +
-    (photo ? '<img class="player-photo" src="' + esc(photo) + '" alt="" draggable="false" data-hide>' +
-      '<span class="jersey-badge">' + esc(info.jersey || "-") + "</span>" : "") + "</div>" +
-    '<div class="player-name-block"><h3>' + esc(info.name) + "</h3>" +
-    '<p class="muted" id="player-sub">' + esc(subLine(info)) + '</p><div class="quick-totals" id="player-quick" hidden></div>' +
-    '</div><div class="player-details" id="player-bio">' + bioLinesHtml(info) + '</div></div>';
-
-  $("player-games").innerHTML = '<p class="muted">Loading games\u2026</p>';
-  $("player-season").innerHTML = '<p class="muted">Loading season totals\u2026</p>';
-  setPlayerTab("games");
-  $("player-modal").hidden = false;
-  syncModalLock();
-
-  var request = ++pv.request;
-  var sport = state.sport;
-
-  var bioDone = Promise.resolve();
-  if (!info.current || !info.year || !info.positionName) {
-    bioDone = loadAthleteBio(sport, info.id).then(function (bio) {
-      if (pv.info !== info || $("player-modal").hidden) return;
-      if (!info.current && bio.former) info.former = true;
-      ["year", "yearNum", "height", "weight", "hometown", "positionName"].forEach(function (k) { if (!info[k] && bio[k]) info[k] = bio[k]; });
-      var grid = $("player-bio");
-      if (grid) grid.innerHTML = bioLinesHtml(info);
-      var subEl = $("player-sub");
-      if (subEl) subEl.textContent = subLine(info);
-    }).catch(function () {});
-  }
-
-  var results = await Promise.allSettled([
-    loadGamelog(sport, info.id),
-    loadPlayerStats(sport, info.id),
-    loadSeasonHistory(sport, info.id)
-  ]);
-
-  await bioDone;
-
-  // Skip if the pop-up was closed or another player was opened
-  if (request !== pv.request || $("player-modal").hidden) return;
-
-  var logResult = results[0];
-  var overviewResult = results[1];
-  var log = logResult.status === "fulfilled" ? logResult.value : null;
-  var overview = overviewResult.status === "fulfilled" ? overviewResult.value : null;
-
-  pv.logFailed = "";
-  if (logResult.status !== "fulfilled") {
-    console.warn("Game log failed:", logResult.reason);
-    pv.logFailed = logResult.reason.message;
-  }
-
-  var history = results[2].status === "fulfilled" ? results[2].value : null;
-  if (results[2].status !== "fulfilled") console.warn("Season history failed:", results[2].reason);
-
-  pv.log = log; pv.overview = overview; pv.history = history;
-  renderPlayerBody();
-  // No games this season (graduated or no longer playing): open on the career stats
-  var former = isFormerPlayer(info, log, history);
-  if (former && history && history.categories.length > 0) setPlayerTab("season");
-
-  var quickEl = $("player-quick");
-  var quick = quickTotals(log, info.positionName, history, former);
-  if (quickEl && quick) { quickEl.innerHTML = quick; quickEl.hidden = false; }
-
-}
-
-function closePlayer() {
-  $("player-modal").hidden = true;
-  syncModalLock();
-}
-
-
-/* ---------- 11. BUTTONS + TOUCH ---------- */
-// Remember where the person was, so a refresh brings them back to the same page
-var NAV_KEY = "hs-nav";
-
-function saveNav() {
-  try {
-    var onTeam = state.view === "teams" && tv.team;
-    sessionStorage.setItem(NAV_KEY, JSON.stringify({
-      view: state.view, sport: state.sport, conf: state.conf,
-      team: onTeam ? teamKey(tv.team) : "", tab: onTeam ? tv.detailTab : ""
-    }));
-  } catch (e) {}
-}
-
-function readNav() {
-  try {
-    var saved = JSON.parse(sessionStorage.getItem(NAV_KEY) || "null");
-    if (saved && ["home", "scores", "teams", "standings"].indexOf(saved.view) !== -1) return saved;
-  } catch (e) {}
-  return null;
-}
-
-function restoreNav(saved) {
-  if (["football", "basketball", "wbb"].indexOf(saved.sport) !== -1) state.sport = saved.sport;
-  if (["ALL", "SWAC", "MEAC", "MINE"].indexOf(saved.conf) !== -1) state.conf = saved.conf;
-  document.querySelectorAll(".tab").forEach(function (b) { b.classList.toggle("active", b.dataset.sport === state.sport); });
-  document.querySelectorAll(".chip").forEach(function (b) { b.classList.toggle("active", b.dataset.conf === state.conf); });
-  if (saved.view === "teams" && saved.team) tv.restore = { key: saved.team, tab: saved.tab || "schedule" };
-}
-
-function showView(name) {
-  state.view = name;
-  saveNav();
-
-  document.querySelectorAll(".view-btn").forEach(function (b) {
-    b.classList.toggle("active", b.dataset.view === name);
-  });
-
-  $("home-view").hidden = name !== "home";
-  $("scores-controls").hidden = name !== "scores";
-  $("scores-layout").hidden = name !== "scores";
-  $("teams-view").hidden = name !== "teams";
-  $("standings-view").hidden = name !== "standings";
-
-  window.scrollTo(0, 0);
-  updateStickyOffsets();
-
-  if (name === "home") renderHome();
-  if (name === "scores" && (!scoresLoaded || scoresSport !== state.sport)) loadScores(false);
-  if (name === "teams") openTeamList();
-  if (name === "standings") openStandings(false);
-}
-
-// Swipe left/right on the Scores page to change weeks
-function setupSwipe() {
-  var layout = $("scores-layout");
-  var swipe = null;
-
-  layout.addEventListener("touchstart", function (event) {
-    swipe = event.touches.length === 1
-      ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
-      : null;
-  }, { passive: true });
-
-  layout.addEventListener("touchend", function (event) {
-    if (!swipe || event.changedTouches.length === 0) return;
-    var dx = event.changedTouches[0].clientX - swipe.x;
-    var dy = event.changedTouches[0].clientY - swipe.y;
-    swipe = null;
-    if (Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx) * 0.5) return;
-    changeWeek(dx < 0 ? 7 : -7);
-  }, { passive: true });
-}
-
-// Pull down at the top of the Scores page to refresh
-function setupPullToRefresh() {
-  if (!window.matchMedia || !window.matchMedia("(pointer: coarse)").matches) return;
-
-  var bubble = $("ptr");
-  var pull = { startY: 0, dy: 0, active: false };
-
-  function reset() {
-    bubble.style.opacity = "0";
-    bubble.style.transform = "translate(-50%, -120%)";
-  }
-
-  document.addEventListener("touchstart", function (event) {
-    pull.active = false;
-    if (state.view !== "scores" || window.scrollY > 0 || event.touches.length !== 1) return;
-    if (!$("game-modal").hidden || !$("player-modal").hidden) return;
-    pull.startY = event.touches[0].clientY;
-    pull.dy = 0;
-    pull.active = true;
-  }, { passive: true });
-
-  document.addEventListener("touchmove", function (event) {
-    if (!pull.active) return;
-    pull.dy = event.touches[0].clientY - pull.startY;
-    if (pull.dy <= 10 || window.scrollY > 0) { reset(); return; }
-    var shown = Math.min(pull.dy, 140) * 0.5;
-    bubble.textContent = pull.dy > 90 ? "Release to refresh" : "Pull to refresh";
-    bubble.style.opacity = "1";
-    bubble.style.transform = "translate(-50%, " + (shown - 10) + "px)";
-  }, { passive: true });
-
-  document.addEventListener("touchend", function () {
-    if (!pull.active) return;
-    pull.active = false;
-    if (pull.dy > 90) {
-      bubble.textContent = "Refreshing\u2026";
-      loadScores(true).then(function () { setTimeout(reset, 300); }, reset);
-    } else {
-      reset();
-    }
-  });
-}
-
-function bindEvents() {
-  // Scores / Teams / Standings (the header and the bottom bar)
-  document.querySelectorAll(".view-btn").forEach(function (button) {
-    button.addEventListener("click", function () { showView(button.dataset.view); });
-  });
-
-  // Theme button
-  $("theme-btn").addEventListener("click", cycleTheme);
-
-  // Football / Basketball
-  document.querySelectorAll(".tab").forEach(function (button) {
-    button.addEventListener("click", function () {
-      state.sport = button.dataset.sport;
-      document.querySelectorAll(".tab").forEach(function (b) { b.classList.remove("active"); });
-      button.classList.add("active");
-      saveNav();
-
-      if (state.view === "teams") openTeamList();
-      else if (state.view === "standings") openStandings(false);
-      else if (state.view === "home") renderHome();
-      else loadScores(false);
-    });
-  });
-
-  // Scores page: All / SWAC / MEAC / Mine filter
-  document.querySelectorAll(".chip").forEach(function (button) {
-    button.addEventListener("click", function () {
-      state.conf = button.dataset.conf;
-      document.querySelectorAll(".chip").forEach(function (b) { b.classList.remove("active"); });
-      button.classList.add("active");
-      saveNav();
-      renderScores();
-    });
-  });
-
-  // Scores page: week buttons
-  $("prev-week").addEventListener("click", function () { changeWeek(-7); });
-  $("next-week").addEventListener("click", function () { changeWeek(7); });
-  $("this-week").addEventListener("click", function () {
-    state.weekStart = startOfWeek(new Date());
-    loadScores(false);
-  });
-  $("refresh").addEventListener("click", function () { loadScores(true); });
-
-  // Live updates on/off (remembered on this device)
-  try { live.on = localStorage.getItem("hs-live") !== "0"; } catch (e) {}
-  $("live-toggle").checked = live.on;
-  $("live-toggle").addEventListener("change", function () {
-    live.on = $("live-toggle").checked;
-    try { localStorage.setItem("hs-live", live.on ? "1" : "0"); } catch (e) {}
-    if (live.on && liveAvailable()) refreshToday();
-  });
-
-  // Scores page: tap a game card (or press Enter on it)
-  $("schedule").addEventListener("click", function (event) {
-    var card = event.target.closest(".game[data-game]");
-    if (card) openGame(card.dataset.game);
-  });
-  $("schedule").addEventListener("keydown", function (event) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    var card = event.target.closest(".game[data-game]");
-    if (card) { event.preventDefault(); openGame(card.dataset.game); }
-  });
-
-  // Home page: tap a game, tap a team, or follow a "see all" link
-  $("home-games").addEventListener("click", function (event) {
-    var card = event.target.closest(".game[data-game]");
-    if (card) openGame(card.dataset.game);
-  });
-  $("home-games").addEventListener("keydown", function (event) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    var card = event.target.closest(".game[data-game]");
-    if (card) { event.preventDefault(); openGame(card.dataset.game); }
-  });
-  $("home-standings").addEventListener("click", function (event) {
-    var row = event.target.closest("tr[data-key]");
-    if (!row || !hv.standings) return;
-    var match = hv.standings.rows.find(function (r) { return teamKey(r.team) === row.dataset.key; });
-    if (!match) return;
-    showView("teams");
-    openTeam(match.team);
-  });
-  document.querySelectorAll("[data-goto]").forEach(function (button) {
-    button.addEventListener("click", function () { showView(button.dataset.goto); });
-  });
-
-  // Teams page: tap a team
-  $("teams-sections").addEventListener("click", function (event) {
-    var star = event.target.closest(".fav-toggle");
-    if (star) {
-      toggleFavorite(star.dataset.fav);
-      var again = document.querySelector('.fav-toggle[data-key="' + star.dataset.key + '"]');
-      if (again) again.focus();
+    if (pathname === "/fan-talk" || pathname === "/fan-talk.html") {
+      servePage(res, "fan-talk.html");
       return;
     }
-    var card = event.target.closest(".team-card");
-    if (!card) return;
-    var team = tv.teams.find(function (t) { return teamKey(t) === card.dataset.key; });
-    if (team) openTeam(team);
-  });
 
-  // Standings page: refresh, and tap a team to open its page
-  $("standings-refresh").addEventListener("click", function () { openStandings(true); });
-  $("standings-sections").addEventListener("click", function (event) {
-    var row = event.target.closest("tr[data-key]");
-    if (!row || !sv.data) return;
-    var match = sv.data.rows.find(function (r) { return teamKey(r.team) === row.dataset.key; });
-    if (!match) return;
-    showView("teams");
-    openTeam(match.team);
-  });
+    const EXTRA_PAGES = {
+      "/admin": "admin.html", "/admin.html": "admin.html",
+      "/recruiting": "recruiting.html", "/recruiting.html": "recruiting.html",
+      "/rules": "rules.html", "/rules.html": "rules.html",
+      "/privacy": "privacy.html", "/privacy.html": "privacy.html"
+    };
+    if (EXTRA_PAGES[pathname]) {
+      servePage(res, EXTRA_PAGES[pathname]);
+      return;
+    }
 
-  // Back to the team list
-  $("team-back").addEventListener("click", openTeamList);
-
-  // Follow / unfollow the open team
-  $("team-follow").addEventListener("click", function () {
-    if (tv.team) toggleFavorite(tv.team.name);
-  });
-
-  // Schedule / Roster sections
-  $("detail-tabs").addEventListener("click", function (event) {
-    var button = event.target.closest(".subtab");
-    if (button) showDetailTab(button.dataset.ttab);
-  });
-
-  // Team schedule: tap a game row
-  $("team-schedule-body").addEventListener("click", function (event) {
-    var row = event.target.closest("tr[data-game]");
-    if (row) openGame(row.dataset.game);
-  });
-
-  // Roster search and player taps
-  $("roster-search").addEventListener("input", renderRoster);
-  $("roster-body").addEventListener("click", function (event) {
-    var link = event.target.closest(".player-link");
-    if (!link) return;
-    var p = (tv.roster || []).find(function (x) { return x.id === link.dataset.id; });
-    if (!p) return;
-    openPlayer({
-      id: p.id, name: p.name, jersey: p.jersey,
-      positionName: p.positionName || p.position,
-      teamName: tv.team ? tv.team.fullName : "",
-      current: true, year: p.year, yearNum: p.yearNum, height: p.height, weight: p.weight, hometown: p.hometown, photo: p.photo
-    });
-  });
-
-  // Game pop-up: tabs, player names, close
-  $("game-tabs").addEventListener("click", function (event) {
-    var button = event.target.closest(".subtab");
-    if (!button) return;
-    gv.tab = button.dataset.gtab;
-    setActiveIn("game-tabs", "data-gtab", gv.tab);
-    renderGameBody();
-  });
-  $("game-body").addEventListener("click", function (event) {
-    var link = event.target.closest(".player-link");
-    if (link) openPlayer(gv.players[link.dataset.pid]);
-  });
-  $("game-close").addEventListener("click", closeGame);
-  $("game-modal").addEventListener("click", function (event) {
-    if (event.target === $("game-modal")) closeGame();
-  });
-
-  // Player pop-up: tabs and close
-  $("player-tabs").addEventListener("click", function (event) {
-    var button = event.target.closest(".subtab");
-    if (button) setPlayerTab(button.dataset.ptab);
-  });
-  $("player-split").addEventListener("click", function (event) {
-    var button = event.target.closest(".subtab");
-    if (button) { pv.split = button.dataset.psplit; renderPlayerBody(); }
-  });
-  $("season-select").addEventListener("change", function (event) {
-    tv.season = Number(event.target.value) || null;
-    if (tv.season === tv.currentSeason) tv.season = null;
-    tv.schedule = null;
-    loadScheduleTab();
-  });
-  $("modal-close").addEventListener("click", closePlayer);
-  $("player-modal").addEventListener("click", function (event) {
-    if (event.target === $("player-modal")) closePlayer();
-  });
-
-  // Escape closes the top-most pop-up
-  document.addEventListener("keydown", function (event) {
-    if (event.key !== "Escape") return;
-    if (!$("player-modal").hidden) closePlayer();
-    else if (!$("game-modal").hidden) closeGame();
-  });
-
-  // Keep the sticky offsets right when the phone turns or the window changes
-  window.addEventListener("resize", updateStickyOffsets);
-
-  // Follow the phone's own light/dark setting while the theme is on Auto
-  if (window.matchMedia) {
-    var query = window.matchMedia("(prefers-color-scheme: dark)");
-    var onChange = function () { if (getThemeMode() === "auto") applyTheme("auto"); };
-    if (query.addEventListener) query.addEventListener("change", onChange);
-    else if (query.addListener) query.addListener(onChange);
+    send(res, 404, "text/plain; charset=utf-8", "Not found");
+  } catch (error) {
+    if (error.status) {
+      sendJson(res, error.status, { error: error.message });
+    } else {
+      console.error(error);
+      sendJson(res, 500, { error: "Something went wrong. Please try again." });
+    }
   }
-}
-
-
-/* ---------- 12. START ---------- */
-applyTheme(getThemeMode());
-bindEvents();
-setupSwipe();
-setupPullToRefresh();
-updateStickyOffsets();
-setFavoriteNames(readSavedFavorites());
-loadFavorites();
-
-// Refresh today's games every 45 seconds while the page is open and visible
-setInterval(function () {
-  if (live.on && !document.hidden && liveAvailable()) refreshToday();
-}, 45000);
-document.addEventListener("visibilitychange", function () {
-  if (!document.hidden && live.on && liveAvailable()) refreshToday();
 });
 
-// Links like /#teams or /#standings open that page directly
-if (location.hash === "#teams") showView("teams");
-else if (location.hash === "#standings") showView("standings");
-else if (location.hash === "#scores") showView("scores");
-else {
-  var savedNav = readNav();
-  if (savedNav) { restoreNav(savedNav); showView(savedNav.view); }
-  else showView("home");
-}
-</script>
-
-<script>
-// Turns off the right-click menu, except inside text boxes so people can still paste
-document.addEventListener("contextmenu", function (event) {
-  var tag = event.target && event.target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA") return;
-  event.preventDefault();
+server.listen(PORT, function () {
+  console.log("Site running at http://localhost:" + PORT);
+  console.log("Fan Talk at   http://localhost:" + PORT + "/fan-talk");
+  console.log("Recruiting at http://localhost:" + PORT + "/recruiting");
+  if (ADMIN_USERS.length === 0) console.log("Tip: set ADMIN_USERS=yourusername to use /admin");
 });
-</script>
-
-</body>
-</html>
