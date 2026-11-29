@@ -357,7 +357,6 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 .player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.4rem; margin-bottom: 1rem; }
 .player-head .bio-grid { display: flex; flex-direction: column; gap: 0.45rem; margin: 0 0 0 1.6rem; text-align: left; }
 .player-name-block { flex: 0 1 auto; min-width: 0; }
-.player-name-block #player-bio { margin-top: 0.7rem; }
 .quick-totals dl { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; margin: 0.15rem 0 0.4rem; }
 .quick-totals dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
 .quick-totals dd { font-weight: 700; font-size: 1.05rem; margin: 0; }
@@ -703,6 +702,10 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
     <div id="player-tabs" class="subtabs" aria-label="Choose what to view">
       <button class="subtab active" data-ptab="games">Game by game</button>
       <button class="subtab" data-ptab="season">Season totals</button>
+    </div>
+    <div id="player-split" class="subtabs" aria-label="Passing or rushing" hidden>
+      <button class="subtab active" data-psplit="pass">Passing</button>
+      <button class="subtab" data-psplit="rush">Rushing</button>
     </div>
     <div id="player-games"></div>
     <div id="player-season" hidden></div>
@@ -3072,6 +3075,8 @@ function closeGame() {
 var pv = {
   info: null,
   tab: "games",
+  split: "pass",
+  log: null, overview: null, history: null,
   request: 0
 };
 
@@ -3253,6 +3258,65 @@ function quickTotals(log, positionName) {
     best.map(function (p) { return "<div><dt>" + esc(p[0]) + "</dt><dd>" + esc(p[1]) + "</dd></div>"; }).join("") + "</dl>";
 }
 
+// Quarterbacks: the feed lists passing and rushing columns side by side. Split them at the "CAR" column.
+function isQuarterback(info) {
+  return /quarterback|^qb$/i.test((info && info.positionName) || "");
+}
+
+function canSplitLog(log) {
+  if (!log || !log.sections) return false;
+  return log.sections.some(function (section) {
+    return section.groups.some(function (group) {
+      var labels = columnLabels(group.labels, group.rows);
+      var i = labels.indexOf("CAR");
+      return i > 0 && i < labels.length;
+    });
+  });
+}
+
+function splitLog(log, part) {
+  var copy = { season: log.season, sections: [] };
+  log.sections.forEach(function (section) {
+    var groups = [];
+    section.groups.forEach(function (group) {
+      var labels = columnLabels(group.labels, group.rows);
+      var cut = labels.indexOf("CAR");
+      if (cut <= 0) { if (part === "pass") groups.push(group); return; }
+      var from = part === "pass" ? 0 : cut;
+      var to = part === "pass" ? cut : labels.length;
+      var next = {
+        title: group.title,
+        labels: labels.slice(from, to),
+        totals: group.totals && group.totals.length === labels.length ? group.totals.slice(from, to) : null,
+        rows: group.rows.map(function (r) {
+          var copyRow = {};
+          Object.keys(r).forEach(function (k) { copyRow[k] = r[k]; });
+          copyRow.stats = r.stats.slice(from, to);
+          return copyRow;
+        })
+      };
+      groups.push(next);
+    });
+    if (groups.length) copy.sections.push({ title: section.title, groups: groups });
+  });
+  return copy;
+}
+
+function renderPlayerBody() {
+  var log = pv.log;
+  var split = pv.info && isQuarterback(pv.info) && canSplitLog(log);
+  $("player-split").hidden = !split;
+  if (split) setActiveIn("player-split", "data-psplit", pv.split);
+  var shown = split ? splitLog(log, pv.split) : log;
+
+  if (pv.logFailed) {
+    $("player-games").innerHTML = '<p class="muted">Game-by-game stats could not be loaded (' + esc(pv.logFailed) + ").</p>";
+  } else {
+    $("player-games").innerHTML = renderGameLog(shown);
+  }
+  $("player-season").innerHTML = renderSeasonTotals(shown, pv.overview, pv.history);
+}
+
 function setPlayerTab(name) {
   pv.tab = name;
   setActiveIn("player-tabs", "data-ptab", name);
@@ -3263,6 +3327,8 @@ function setPlayerTab(name) {
 async function openPlayer(info) {
   if (!info || !info.id) return;
   pv.info = info;
+  pv.split = "pass"; pv.log = null; pv.overview = null; pv.history = null;
+  $("player-split").hidden = true;
 
   var sub = [info.teamName, info.positionName].filter(Boolean).join(" \u00B7 ");
 
@@ -3307,18 +3373,17 @@ async function openPlayer(info) {
   var log = logResult.status === "fulfilled" ? logResult.value : null;
   var overview = overviewResult.status === "fulfilled" ? overviewResult.value : null;
 
+  pv.logFailed = "";
   if (logResult.status !== "fulfilled") {
     console.warn("Game log failed:", logResult.reason);
-    $("player-games").innerHTML = '<p class="muted">Game-by-game stats could not be loaded (' +
-      esc(logResult.reason.message) + ").</p>";
-  } else {
-    $("player-games").innerHTML = renderGameLog(log);
+    pv.logFailed = logResult.reason.message;
   }
 
   var history = results[2].status === "fulfilled" ? results[2].value : null;
   if (results[2].status !== "fulfilled") console.warn("Season history failed:", results[2].reason);
 
-  $("player-season").innerHTML = renderSeasonTotals(log, overview, history);
+  pv.log = log; pv.overview = overview; pv.history = history;
+  renderPlayerBody();
 
   var quickEl = $("player-quick");
   var quick = quickTotals(log, info.positionName);
@@ -3585,6 +3650,10 @@ function bindEvents() {
   $("player-tabs").addEventListener("click", function (event) {
     var button = event.target.closest(".subtab");
     if (button) setPlayerTab(button.dataset.ptab);
+  });
+  $("player-split").addEventListener("click", function (event) {
+    var button = event.target.closest(".subtab");
+    if (button) { pv.split = button.dataset.psplit; renderPlayerBody(); }
   });
   $("modal-close").addEventListener("click", closePlayer);
   $("player-modal").addEventListener("click", function (event) {
