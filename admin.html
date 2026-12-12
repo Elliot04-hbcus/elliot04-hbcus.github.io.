@@ -434,7 +434,7 @@ function rcard(a) {
   var rows = field("Account email", esc(a.username)) + field("Name", esc(a.fullName)) + field("Type", esc(a.role));
   if (a.role === "coach") {
     rows += field("School", esc(a.teamName)) + field("Title", esc(a.title)) + field("Sports", esc((a.sports || []).join(", "))) +
-      field("Staff page", '<a href="' + esc(a.staffUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(a.staffUrl) + "</a>") + field("School email", esc(a.schoolEmail));
+      field("Staff page", '<a href="' + esc(a.staffUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(a.staffUrl) + "</a>") + field("School email", esc(a.schoolEmail) + (a.schoolVerified ? " &#10003; code confirmed (they own this inbox)" : " (not confirmed)"));
   } else {
     rows += field("Age group", a.minor ? "<b>Under 18</b> (born " + esc(a.birthYear) + ")" : "18 or older (born " + esc(a.birthYear) + ")") + field("Level", esc(a.level)) +
       field("Sport / class", esc(a.sport) + " / " + esc(a.gradYear)) + field("School", esc(a.hsSchool) + ", " + esc(a.city) + ", " + esc(a.state)) +
@@ -456,12 +456,13 @@ function rload() {
       return '<div class="card" style="margin-bottom:0.8rem;box-shadow:none;border:1px solid var(--line)"><p><b>Coach:</b> ' + esc(r.coachName) + " (" + esc(r.coachTeam) + ") &middot; <b>Player:</b> " + esc(r.playerName) + (r.playerMinor ? " (<b>under 18</b>)" : "") +
         "</p><p><b>Reason:</b> " + esc(r.reason) + "</p>" + r.messages.map(function (m) { return "<p><em>" + esc(m.from) + ":</em> " + esc(m.text) + "</p>"; }).join("") +
         '<div class="btn-row"><button class="btn btn-plain" data-ract="dismiss-report" data-id="' + esc(r.id) + '">Dismiss</button>' +
+        (r.threadId && !r.threadClosed ? '<button class="btn btn-plain" data-ract="close-thread" data-tid="' + esc(r.threadId) + '">Close conversation</button>' : (r.threadClosed ? "<em>Conversation closed</em>" : "")) +
         (r.coachId ? '<button class="btn btn-danger" data-ract="suspend" data-id="' + esc(r.coachId) + '">Suspend coach</button>' : "") + "</div></div>";
     }).join("");
     var people = d.approved.concat(d.suspended);
     $("r-people").innerHTML = people.length === 0 ? "<p>No accounts yet.</p>" : '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
       people.map(function (p) {
-        return "<tr><td>" + esc(p.fullName) + "<br><small>" + esc(p.username) + "</small></td><td>" + esc(p.role) + (p.teamName ? "<br><small>" + esc(p.teamName) + "</small>" : "") + (p.minor ? "<br><small>under 18</small>" : "") + "</td><td>" + esc(p.status) + '</td><td><div class="btn-row">' +
+        return "<tr><td>" + esc(p.fullName) + "<br><small>" + esc(p.username) + "</small></td><td>" + esc(p.role) + (p.role === "coach" ? (p.schoolVerified ? " &#10003; school email verified" : " (email not verified)") : "") + (p.teamName ? "<br><small>" + esc(p.teamName) + "</small>" : "") + (p.minor ? "<br><small>under 18</small>" : "") + "</td><td>" + esc(p.status) + '</td><td><div class="btn-row">' +
           (p.status === "approved" ? '<button class="btn btn-danger" data-ract="suspend" data-id="' + esc(p.id) + '">Suspend</button>' : '<button class="btn btn-plain" data-ract="restore" data-id="' + esc(p.id) + '">Restore</button>') + "</div></td></tr>";
       }).join("") + "</tbody></table></div>";
   }).catch(function () {
@@ -473,6 +474,7 @@ document.addEventListener("click", function (event) {
   var b = event.target.closest("[data-ract]");
   if (!b) return;
   var act = b.getAttribute("data-ract"), body = { id: b.getAttribute("data-id") };
+  if (act === "close-thread") body = { threadId: b.getAttribute("data-tid") };
   if (act === "reject") { var note = window.prompt("Optional note the person will see:"); if (note === null) return; body.note = note; }
   if (act === "suspend" && !window.confirm("Suspend this account?")) return;
   rpost(act, body).then(function (res) {
