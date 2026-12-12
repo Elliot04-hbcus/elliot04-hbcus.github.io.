@@ -724,9 +724,47 @@ function buildStatus(app) {
   }
   var check = $("st-check"), del = $("st-del"), again = $("st-again");
   if (check) check.addEventListener("click", async function () { var r = await api("/recruit/me"); if (r.ok) { S.me = r.data; route(); } });
+  if (app.status === "pending" && app.role === "coach") {
+    var box = document.createElement("div"); box.innerHTML = verifyCardHtml(app); a.parentNode.insertBefore(box, a);
+    wireVerify(function () { buildStatus(S.me.app); });
+  }
   if (del) del.addEventListener("click", deleteMyData);
   if (again) again.addEventListener("click", async function () { S.me.app = null; route(); });
 }
+function verifyCardHtml(app) {
+  if (app.role !== "coach") return "";
+  if (app.schoolVerified) return '<div class="rc-section"><h3>School email</h3><p class="rc-ok">&#10003; Verified (' + esc(app.schoolEmail) + "). Players see a Verified coach badge next to your name.</p></div>";
+  return '<div class="rc-section" id="vf-box"><h3>Verify your school email</h3>' +
+    '<p class="muted">Verified coaches get a badge, and are the only coaches who can message players under 18 once email is set up on this site.' + (app.canVerify ? "" : " Email isn't turned on yet, so a reviewer checks you by hand.") + "</p>" +
+    (app.canVerify ? '<p>We will email a code to <strong>' + esc(app.schoolEmail) + '</strong>.</p><button class="btn btn-plain" id="vf-send" type="button">Email me a code</button>' +
+    '<div id="vf-enter" hidden style="margin-top:0.6rem"><label class="field">Code from the email<input id="vf-code" autocomplete="off" maxlength="12" style="text-transform:uppercase"></label><button class="btn" id="vf-ok" type="button">Confirm</button></div>' : "") +
+    '<p class="rc-ok" id="vf-msg" role="status"></p><p class="error" id="vf-err" role="alert"></p></div>';
+}
+function wireVerify(after) {
+  var send = $("vf-send"); if (!send) return;
+  send.addEventListener("click", async function () {
+    $("vf-err").textContent = ""; $("vf-msg").textContent = "";
+    var r = await api("/recruit/school-verify", {});
+    if (r.ok) { $("vf-enter").hidden = false; $("vf-msg").textContent = "Code sent. It works for 15 minutes."; }
+    else $("vf-err").textContent = r.data.error || "Could not send the code.";
+  });
+  $("vf-ok").addEventListener("click", async function () {
+    $("vf-err").textContent = "";
+    var r = await api("/recruit/school-confirm", { code: $("vf-code").value });
+    if (r.ok) { S.me.app = r.data.app; after(); }
+    else $("vf-err").textContent = r.data.error || "That code isn't right.";
+  });
+}
+var COACH_TEMPLATES = [
+  ["Introduce myself", "Hi, I'm a coach at our school and I watched your film. I'd like to learn more about you. How is your season going?"],
+  ["Ask for film", "Thanks for your time. Could you add your most recent game film to your profile so our staff can review it?"],
+  ["Ask about visit", "We'd love to talk about a campus visit. What dates work for you and your family?"]
+];
+var PLAYER_TEMPLATES = [
+  ["Thank you", "Thank you for reaching out, Coach. I'm very interested in your program."],
+  ["Ask next steps", "Thanks, Coach. What are the next steps in your recruiting process?"],
+  ["Ask my parent", "Thank you. I'll talk with my parent or guardian and get back to you."]
+];
 async function deleteMyData() {
   if (!window.confirm("Delete your recruiting request, profile and messages? This can't be undone.")) return;
   var r = await api("/recruit/delete-my-data", { confirm: "DELETE" });
@@ -1134,7 +1172,7 @@ async function loadThreads() {
   $("tlist").innerHTML = list.length === 0
     ? '<p class="muted">' + (S.me.app.role === "coach" ? "No conversations yet. Open a player's profile to start one." : "No messages yet. Coaches can message you when your profile and messaging are turned on.") + "</p>"
     : list.map(function (t) {
-      return '<button class="titem' + (t.id === S.convo ? " active" : "") + '" type="button" data-id="' + esc(t.id) + '"><b><span>' + esc(t.with) + "</span>" + (t.unread ? '<span class="dot">' + t.unread + "</span>" : "") + "</b>" +
+      return '<button class="titem' + (t.id === S.convo ? " active" : "") + '" type="button" data-id="' + esc(t.id) + '"><b><span>' + esc(t.with) + (t.verified ? ' <span class="rc-badge good">Verified coach</span>' : "") + "</span>" + (t.unread ? '<span class="dot">' + t.unread + "</span>" : "") + "</b>" +
         "<small>" + esc(t.detail) + (t.blocked ? " · blocked" : "") + "</small><small>" + esc(t.preview) + "</small></button>";
     }).join("");
 }
@@ -1148,13 +1186,19 @@ async function openConvo(id, scroll) {
   }).join("");
   var box = $("convo-box");
   var typed = $("cv-text") ? $("cv-text").value : "";
-  box.innerHTML = '<div class="convo" id="convo">' + bubbles + "</div>" +
+  var tpls = (isPlayer ? PLAYER_TEMPLATES : COACH_TEMPLATES).map(function (t, i) { return '<button class="mini-btn" type="button" data-tpl="' + i + '">' + esc(t[0]) + "</button>"; }).join(" ");
+  box.innerHTML = '<h3 style="margin:0 0 0.5rem">' + esc(r.data.with || "") + (r.data.verified ? ' <span class="rc-badge good">Verified coach</span>' : "") + "</h3>" +
+    (isPlayer && r.data.minorPlayer === false ? "" : "") +
+    '<div class="convo" id="convo">' + bubbles + "</div>" +
     (r.data.blocked ? '<p class="muted" style="margin-top:0.6rem">This conversation is closed.</p>'
-      : '<div class="compose"><textarea id="cv-text" maxlength="1000" placeholder="Write a message"></textarea><button class="btn" id="cv-send" type="button">Send</button></div>') +
+      : '<p class="muted" style="margin:0.5rem 0 0.2rem;font-size:0.85rem">Quick replies: ' + tpls + '</p><div class="compose"><textarea id="cv-text" maxlength="1000" placeholder="Write a message"></textarea><button class="btn" id="cv-send" type="button">Send</button></div>') +
     '<p class="error" id="cv-err" role="alert"></p><p style="margin-top:0.4rem">' +
     '<button class="mini-btn" id="cv-report" type="button">Report this conversation</button>' +
     (isPlayer ? ' <button class="mini-btn" id="cv-block" type="button">' + (r.data.blocked ? "Unblock this coach" : "Block this coach") + "</button>" : "") + "</p>";
   if ($("cv-text")) $("cv-text").value = typed;
+  box.querySelectorAll("[data-tpl]").forEach(function (b) {
+    b.addEventListener("click", function () { $("cv-text").value = (isPlayer ? PLAYER_TEMPLATES : COACH_TEMPLATES)[b.dataset.tpl][1]; $("cv-text").focus(); });
+  });
   var c = $("convo");
   if (scroll) c.scrollTop = c.scrollHeight;
   if ($("cv-send")) $("cv-send").addEventListener("click", async function () {
@@ -1166,10 +1210,16 @@ async function openConvo(id, scroll) {
     loadThreads();
   });
   $("cv-report").addEventListener("click", async function () {
-    var why = window.prompt("What is wrong? A person at HBCU Surge will read this conversation.");
-    if (why === null) return;
-    var s = await api("/recruit/report", { threadId: id, reason: why });
-    $("cv-err").textContent = s.ok ? "Thank you. We will review it." : (s.data.error || "Could not send the report.");
+    if (!$("cv-why")) {
+      var d = document.createElement("div"); d.style.marginTop = "0.5rem";
+      d.innerHTML = '<label class="field">What is wrong? A person at HBCU Surge will read this conversation.<textarea id="cv-why" maxlength="300"></textarea></label><button class="btn" id="cv-why-go" type="button">Send report</button>';
+      $("cv-report").parentNode.appendChild(d);
+      $("cv-why-go").addEventListener("click", async function () {
+        var s = await api("/recruit/report", { threadId: id, reason: $("cv-why").value });
+        $("cv-err").textContent = s.ok ? "Thank you. We will review it." : (s.data.error || "Could not send the report.");
+        if (s.ok) d.remove();
+      });
+    }
   });
   if ($("cv-block")) $("cv-block").addEventListener("click", async function () {
     var s = await api("/recruit/block", { threadId: id, on: !r.data.blocked });
@@ -1184,12 +1234,14 @@ function renderAccount() {
   $("m-panel").innerHTML = '<div class="card rc-narrow" style="margin:0"><h2>Your account</h2>' +
     "<p>Signed in as <strong>" + esc(S.me.email) + "</strong>. " + (app.role === "coach" ? "Coach at " + esc(app.teamName) + "." : "Player.") + "</p>" +
     '<p class="muted">Reviewers can see the details you gave when you requested access (including a parent or guardian\'s contact details for players under 18). Coaches never see your email or phone. Messages are private to the two people in them, but a reviewer can read a conversation that is reported.</p>' +
+    verifyCardHtml(app) +
     '<div class="rc-section"><h3>Change password</h3><form id="acc-pw" novalidate><label class="field">Current password<input id="acc-pw-old" type="password" autocomplete="current-password"></label>' +
     '<label class="field">New password<input id="acc-pw-new" type="password" autocomplete="new-password"></label>' +
     '<button class="btn" type="submit">Change password</button><p class="rc-ok" id="acc-pw-ok" role="status"></p><p class="error" id="acc-pw-err" role="alert"></p></form></div>' +
     '<div class="rc-section"><button class="btn btn-plain" id="acc-out" type="button">Log out</button></div>' +
     '<div class="rc-section"><h3>Delete my recruiting data</h3><p class="muted">Removes your account, request, profile, messages and board. This can\'t be undone. Your Fan Talk account, if you have one, is not touched.</p>' +
     '<button class="btn btn-dark" id="acc-del" type="button">Delete my recruiting data</button></div></div>';
+  wireVerify(renderAccount);
   $("acc-out").addEventListener("click", doLogout);
   $("acc-pw").addEventListener("submit", async function (e) {
     e.preventDefault();
