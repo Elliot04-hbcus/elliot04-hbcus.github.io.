@@ -1224,6 +1224,22 @@ function imgSrc(href) {
   } catch (error) { return ""; }
 }
 
+// The player's class (Freshman, Sophomore, ...) from whichever field the feed provides
+var CLASS_NAMES = { 1: "Freshman", 2: "Sophomore", 3: "Junior", 4: "Senior", 5: "Graduate" };
+var CLASS_ABBR = { FR: "Freshman", SO: "Sophomore", JR: "Junior", SR: "Senior", GR: "Graduate", RS: "Redshirt" };
+
+function classOf(a) {
+  if (!a) return "";
+  var exp = a.experience || {};
+  var text = exp.displayValue || a.displayExperience || a.classification || a.class || "";
+  if (text && typeof text === "object") text = text.displayValue || text.name || "";
+  if (text) return String(text);
+  var abbr = String(exp.abbreviation || "").toUpperCase().replace(/[^A-Z]/g, "");
+  if (CLASS_ABBR[abbr]) return CLASS_ABBR[abbr];
+  var years = parseInt(exp.years, 10);
+  return CLASS_NAMES[years] || (years > 5 ? "Graduate" : "");
+}
+
 // keep=1 asks the server to save a copy of a roster photo; old=1 asks for the saved copy
 // (the picture from a player's time in the conference) when there is one.
 function flagImg(src, flag) {
@@ -1581,7 +1597,7 @@ function toPlayer(a) {
     positionName: (a.position && a.position.displayName) || "",
     height: a.displayHeight || "",
     weight: a.displayWeight || "",
-    year: (a.experience && a.experience.displayValue) || "",
+    year: classOf(a),
     yearNum: (a.experience && a.experience.years) || "",
     hometown: [birth.city, birth.state].filter(Boolean).join(", "),
     photo: flagImg(imgSrc(a.headshot && a.headshot.href), "keep")
@@ -3193,7 +3209,7 @@ async function loadAthleteBio(sport, id) {
   var a = (json && json.athlete) || json || {};
   var birth = a.birthPlace || {};
   var bio = {
-    year: (a.experience && a.experience.displayValue) || "",
+    year: classOf(a),
     yearNum: (a.experience && a.experience.years) || "",
     height: a.displayHeight || "",
     weight: a.displayWeight || "",
