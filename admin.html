@@ -496,7 +496,8 @@ function dplayer(p) {
       dline("Measurables", Object.keys(pr.measurables).map(function (k) { return k + ": " + pr.measurables[k]; }).join(", ")) +
       dline("Stats", pr.stats.map(function (r) { return r.season + " " + r.line; }).join("; ")) +
       dline("Offers", pr.offers.map(function (o) { return o.school + " (" + o.status + ")"; }).join(", ")) + dline("Committed to", pr.committedTo) + dline("About", pr.bio) +
-      (pr.highlightUrl ? "<tr><td><b>Highlights</b></td><td><a href=\"" + esc(pr.highlightUrl) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + esc(pr.highlightUrl) + "</a></td></tr>" : "");
+      ((pr.highlights || []).length ? "<tr><td><b>Highlights</b></td><td>" + pr.highlights.map(function (h) { return "<a href=\"" + esc(h.url) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + esc(h.title || h.url) + "</a>"; }).join("<br>") + "</td></tr>" : "") +
+      (pr.hasPhoto ? "<tr><td><b>Photo</b></td><td><img src=\"/recruit/admin/photo?id=" + esc(pr.profileId) + "\" alt=\"Profile photo\" style=\"width:90px;height:90px;object-fit:cover;border-radius:8px;display:block;margin-bottom:0.4rem\"> " + (pr.showPhoto ? "Shown to coaches" : "Hidden from coaches") + " <button class=\"btn btn-plain\" type=\"button\" data-rmphoto=\"" + esc(pr.profileId) + "\">Remove photo</button></td></tr>" : "");
   } else rows += dline("Profile", "Not created yet");
   return '<div class="card" style="margin-bottom:0.8rem;box-shadow:none;border:1px solid var(--line)"><h3>' + esc(p.fullName) + '</h3><div class="admin-scroll"><table class="admin-table"><tbody>' + rows + "</tbody></table></div></div>";
 }
@@ -516,6 +517,11 @@ function dirLoad() {
   fetch("/recruit/admin/directory").then(function (r) { if (!r.ok) throw new Error(""); return r.json(); }).then(function (d) { dirData = d; dirDraw(); })
     .catch(function () { $("dir-list").innerHTML = "<p>Could not load. Log in on Fan Talk with an admin account.</p>"; });
 }
+$("dir-list").addEventListener("click", function (event) {
+  var b = event.target.closest("[data-rmphoto]");
+  if (!b || !window.confirm("Remove this photo? The player can upload a new one.")) return;
+  fetch("/recruit/admin/remove-photo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: b.dataset.rmphoto }) }).then(function () { dirLoad(); });
+});
 $("dir-tab-players").addEventListener("click", function () { dirTab = "players"; dirDraw(); });
 $("dir-tab-coaches").addEventListener("click", function () { dirTab = "coaches"; dirDraw(); });
 $("dir-search").addEventListener("input", dirDraw);
