@@ -1166,6 +1166,11 @@ function requireApproved(user, role) {
   return app;
 }
 
+function maskEmail(e) {
+  const m = String(e || "").match(/^(.)(.*)@(.+)$/);
+  return m ? m[1] + "***@" + m[3] : "";
+}
+
 function teamOf(app) { return app.role === "coach" ? teamName(app.teamId) : ""; }
 
 // What a person sees about their own request
@@ -1173,7 +1178,8 @@ function myApp(app) {
   return {
     id: app.id, role: app.role, status: app.status, note: app.status === "rejected" ? app.note || "" : "",
     fullName: app.fullName, minor: !!app.minor, sport: app.sport || "", sports: app.sports || [],
-    teamId: app.teamId || "", teamName: teamOf(app), title: app.title || "", level: app.level || ""
+    teamId: app.teamId || "", teamName: teamOf(app), title: app.title || "", level: app.level || "",
+    schoolVerified: !!app.schoolVerified, schoolEmail: app.role === "coach" ? maskEmail(app.schoolEmail) : "", canVerify: !!(app.role === "coach" && mailReady)
   };
 }
 
@@ -1516,6 +1522,36 @@ function viewPlayer(url, res, user) {
   sendJson(res, 200, { profile: out });
 }
 
+async function schoolVerifySend(req, res, user) {
+  const app = getApp(user);
+  if (!app || app.role !== "coach") throw httpError(403, "Only coach accounts can do this.");
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet, so a reviewer will check you by hand.");
+  if (app.schoolVerified) return sendJson(res, 200, { ok: true, already: true });
+  if (limited("rschool:" + user.id, 5, 86400000)) throw httpError(429, "Too many codes today. Try again tomorrow.");
+  const code = shortCode();
+  app.schoolCodeHash = sha256(code + ":" + app.id);
+  app.schoolCodeExp = Date.now() + 900000;
+  app.schoolTries = 0;
+  saveRdb();
+  const ok = await sendMail(app.schoolEmail, "Your HBCU Surge school email code",
+    "Your code to confirm this school email is: " + code + "\n\nIt works for 15 minutes. If you didn't ask for it, ignore this email." + emailFooter());
+  if (!ok) throw httpError(502, "We couldn't send the email. Check the address or try again later.");
+  sendJson(res, 200, { ok: true });
+}
+
+async function schoolVerifyConfirm(req, res, user) {
+  const app = getApp(user);
+  if (!app || app.role !== "coach") throw httpError(403, "Only coach accounts can do this.");
+  const b = await readJson(req);
+  if (!app.schoolCodeHash || Date.now() > (app.schoolCodeExp || 0)) throw httpError(400, "That code expired. Ask for a new one.");
+  app.schoolTries = (app.schoolTries || 0) + 1;
+  if (app.schoolTries > 6) { app.schoolCodeHash = ""; saveRdb(); throw httpError(429, "Too many wrong tries. Ask for a new code."); }
+  if (!sameHash(sha256(String(b.code || "").trim().toUpperCase() + ":" + app.id), app.schoolCodeHash)) { saveRdb(); throw httpError(400, "That code isn't right."); }
+  app.schoolVerified = true; app.schoolCodeHash = ""; app.schoolVerifiedAt = Date.now();
+  saveRdb();
+  sendJson(res, 200, { ok: true, app: myApp(app) });
+}
+
 async function boardToggle(req, res, user) {
   const app = requireApproved(user, "coach");
   const b = await readJson(req);
@@ -1562,6 +1598,24 @@ function messageText(value) {
   return text;
 }
 
+// Emails never contain the message itself or any names. Once per conversation per 6 hours.
+function notifyMessage(thread, from, isNew) {
+  if (!mailReady) return;
+  const toId = from === "coach" ? thread.playerId : thread.coachId;
+  const target = rdb.apps.find(function (a) { return a.userId === toId; });
+  if (!target) return;
+  const now = Date.now();
+  if (!thread.notifiedAt || now - thread.notifiedAt > 21600000) {
+    thread.notifiedAt = now;
+    sendMail(accountEmail(toId), "You have a new recruiting message",
+      "You have a new message waiting on HBCU Surge. Messages are only shown after you sign in." + emailFooter());
+  }
+  if (isNew && from === "coach" && target.minor && target.guardian && target.guardian.email) {
+    sendMail(target.guardian.email, "A verified coach messaged your child on HBCU Surge",
+      "A coach from an approved college program sent " + target.fullName + " a first message on HBCU Surge. Contact details can't be shared in messages, and " + target.fullName + " can block or report any coach. If you have concerns, reply to " + (process.env.CONTACT_EMAIL || "the site owner") + "." + emailFooter());
+  }
+}
+
 function addMessage(thread, from, text) {
   const count = rdb.messages.filter(function (m) { return m.threadId === thread.id; }).length;
   if (count >= MAX_THREAD_MESSAGES) throw httpError(400, "This conversation is full.");
@@ -1579,13 +1633,17 @@ async function startThread(req, res, user) {
   if (!p) throw httpError(404, "That profile isn't available.");
   if (!p.allowMessages) throw httpError(403, "This player isn't accepting messages right now.");
   const text = messageText(b.text);
+  const pApp = rdb.apps.find(function (x) { return x.userId === p.userId; });
+  if (pApp && pApp.minor && mailReady && !app.schoolVerified) throw httpError(403, "To message a player under 18, first confirm your school email in your account (Account tab).");
   let thread = rdb.threads.find(function (t) { return t.coachId === user.id && t.playerId === p.userId; });
   if (thread && thread.blocked) throw httpError(403, "This player isn't accepting messages from you.");
   if (!thread) {
     thread = { id: rid(), coachId: user.id, playerId: p.userId, teamId: app.teamId, created: Date.now(), last: Date.now(), blocked: false, coachUnread: 0, playerUnread: 0 };
     rdb.threads.push(thread);
   }
+  const isNew = !rdb.messages.some(function (m) { return m.threadId === thread.id; });
   addMessage(thread, "coach", text);
+  notifyMessage(thread, "coach", isNew);
   saveRdb();
   sendJson(res, 200, { threadId: thread.id });
 }
@@ -1609,6 +1667,7 @@ function listThreads(res, user) {
       id: t.id, with: other ? other.fullName : "Removed account",
       detail: other ? (other.role === "coach" ? other.title + ", " + teamOf(other) : SPORTS[other.sport] + " · Class of " + other.gradYear) : "",
       preview: last ? last.text.slice(0, 80) : "", last: t.last, blocked: !!t.blocked,
+      verified: !!(other && other.role === "coach" && other.schoolVerified), blockedBy: t.blocked ? "player" : "",
       unread: app.role === "coach" ? t.coachUnread || 0 : t.playerUnread || 0
     };
   });
@@ -1622,7 +1681,9 @@ function getThread(url, res, user) {
   saveRdb();
   const msgs = rdb.messages.filter(function (m) { return m.threadId === t.id; })
     .map(function (m) { return { id: m.id, mine: m.from === role, text: m.text, time: m.time }; });
-  sendJson(res, 200, { id: t.id, blocked: !!t.blocked, messages: msgs });
+  const other = rdb.apps.find(function (a) { return a.userId === (role === "coach" ? t.playerId : t.coachId); });
+  sendJson(res, 200, { id: t.id, blocked: !!t.blocked, with: other ? other.fullName : "Removed account",
+    verified: !!(other && other.role === "coach" && other.schoolVerified), minorPlayer: !!(other && other.minor), messages: msgs });
 }
 
 async function sendMessage(req, res, user) {
@@ -1635,6 +1696,7 @@ async function sendMessage(req, res, user) {
     if (!p || !p.allowMessages || !p.active) throw httpError(403, "This player isn't accepting messages right now.");
   }
   addMessage(found.t, found.app.role, messageText(b.text));
+  notifyMessage(found.t, found.app.role, false);
   saveRdb();
   sendJson(res, 200, { ok: true });
 }
@@ -1686,7 +1748,7 @@ function adminRecruit(res) {
     const coach = t && rdb.apps.find(function (a) { return a.userId === t.coachId; });
     const player = t && rdb.apps.find(function (a) { return a.userId === t.playerId; });
     return {
-      id: r.id, reason: r.reason, time: r.time, coachId: coach ? coach.id : "", coachName: coach ? coach.fullName : "?",
+      id: r.id, threadId: r.threadId, threadClosed: !!(t && t.blocked), reason: r.reason, time: r.time, coachId: coach ? coach.id : "", coachName: coach ? coach.fullName : "?",
       coachTeam: coach ? teamOf(coach) : "", playerName: player ? player.fullName : "?",
       playerMinor: !!(player && player.minor),
       messages: rdb.messages.filter(function (m) { return t && m.threadId === t.id; })
@@ -1696,7 +1758,7 @@ function adminRecruit(res) {
   sendJson(res, 200, {
     pending: rdb.apps.filter(function (a) { return a.status === "pending"; }).map(full),
     approved: rdb.apps.filter(function (a) { return a.status === "approved"; }).map(function (a) {
-      return { id: a.id, role: a.role, fullName: a.fullName, username: who(a), status: a.status, teamName: teamOf(a), sport: a.sport || (a.sports || []).join(", "), minor: !!a.minor };
+      return { id: a.id, role: a.role, fullName: a.fullName, username: who(a), status: a.status, teamName: teamOf(a), sport: a.sport || (a.sports || []).join(", "), minor: !!a.minor, schoolVerified: !!a.schoolVerified };
     }),
     suspended: rdb.apps.filter(function (a) { return a.status === "suspended" || a.status === "rejected"; }).map(function (a) {
       return { id: a.id, role: a.role, fullName: a.fullName, username: who(a), status: a.status, teamName: teamOf(a) };
@@ -1748,6 +1810,13 @@ async function adminRecruitAction(req, res, action) {
     const r = rdb.reports.find(function (x) { return x.id === b.id; });
     if (!r) throw httpError(404, "Report not found.");
     r.resolved = true;
+    saveRdb();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (action === "close-thread") {
+    const t = rdb.threads.find(function (x) { return x.id === b.threadId; });
+    if (!t) throw httpError(404, "Conversation not found.");
+    t.blocked = true;
     saveRdb();
     return sendJson(res, 200, { ok: true });
   }
@@ -1822,6 +1891,8 @@ async function handleRecruit(req, res, url) {
     case "GET /recruit/player": return viewPlayer(url, res, user);
     case "POST /recruit/photo": return savePhoto(req, res, user);
     case "GET /recruit/photo": return sendPhoto(url, res, user);
+    case "POST /recruit/school-verify": return schoolVerifySend(req, res, user);
+    case "POST /recruit/school-confirm": return schoolVerifyConfirm(req, res, user);
     case "POST /recruit/board-note": return boardNote(req, res, user);
     case "POST /recruit/board": return boardToggle(req, res, user);
     case "GET /recruit/board": return boardList(res, user);
