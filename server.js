@@ -1184,7 +1184,8 @@ function ensureProfile(app) {
       id: rid(), userId: app.userId, active: false, allowMessages: false, sport: app.sport, gradYear: app.gradYear,
       hsSchool: app.hsSchool, city: app.city, state: app.state, position: "", position2: "", height: null,
       weight: null, club: "", gpa: null, sat: null, act: null, major: "", measurables: {}, stats: [],
-      highlightUrl: "", bio: "", status: "open", committedTo: "", offers: [], updated: Date.now()
+      highlightUrl: "", highlights: [], photoExt: "", photoTime: 0, showPhoto: false, views: [],
+      bio: "", status: "open", committedTo: "", offers: [], updated: Date.now()
     };
     rdb.profiles.push(p);
   }
@@ -1192,13 +1193,77 @@ function ensureProfile(app) {
 }
 
 function completeness(p) {
-  const checks = [p.position, p.height, p.weight, p.gpa !== null, p.highlightUrl, p.bio,
+  const checks = [p.position, p.height, p.weight, p.gpa !== null, highlightsOf(p).length > 0, p.bio, p.photoExt,
     Object.keys(p.measurables || {}).length > 0, (p.stats || []).length > 0, p.major, p.sat || p.act];
   return Math.round(checks.filter(Boolean).length / checks.length * 100);
 }
 
+function highlightsOf(p) {
+  if (Array.isArray(p.highlights) && p.highlights.length) return p.highlights;
+  return p.highlightUrl ? [{ url: p.highlightUrl, title: "" }] : [];
+}
+
+// ----- Profile photos (saved on disk, shown only to the player and approved coaches) -----
+const RPHOTO_DIR = path.join(DATA_DIR, "recruit-photos");
+const PHOTO_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+const PHOTO_MIME = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+function photoPath(p) { return p && p.photoExt ? path.join(RPHOTO_DIR, p.id + "." + p.photoExt) : ""; }
+function removePhotoFile(p) {
+  try { if (p && p.photoExt) fs.unlinkSync(photoPath(p)); } catch (e) {}
+  if (p) { p.photoExt = ""; p.showPhoto = false; }
+}
+function photoUrl(p, forOwner) {
+  return p.photoExt && (forOwner || p.showPhoto) ? "/recruit/photo?id=" + p.id + "&v=" + (p.photoTime || 0) : "";
+}
+function photoMagicOk(buf, ext) {
+  if (ext === "jpg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === "png") return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  return buf.slice(0, 4).toString() === "RIFF" && buf.slice(8, 12).toString() === "WEBP";
+}
+
+async function savePhoto(req, res, user) {
+  const app = requireApproved(user, "player");
+  const p = ensureProfile(app);
+  if (limited("rphoto:" + user.id, 20, 3600000)) throw httpError(429, "Too many photo changes. Please try again later.");
+  const b = await readJson(req, 520000);
+  if (b.remove === true) {
+    removePhotoFile(p);
+    p.updated = Date.now();
+    saveRdb();
+    return sendJson(res, 200, { profile: ownerProfile(p, app) });
+  }
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(b.data || ""));
+  if (!m) throw httpError(400, "Please choose a JPG, PNG or WebP picture.");
+  const ext = PHOTO_TYPES[m[1]];
+  const buf = Buffer.from(m[2], "base64");
+  if (buf.length < 200 || buf.length > 380000) throw httpError(400, "That picture is too large. Try a smaller one.");
+  if (!photoMagicOk(buf, ext)) throw httpError(400, "That file doesn't look like a real picture.");
+  fs.mkdirSync(RPHOTO_DIR, { recursive: true });
+  removePhotoFile(p);
+  p.photoExt = ext;
+  p.photoTime = Date.now();
+  fs.writeFileSync(photoPath(p), buf);
+  p.updated = Date.now();
+  saveRdb();
+  sendJson(res, 200, { profile: ownerProfile(p, app) });
+}
+
+function sendPhoto(url, res, user) {
+  const p = rdb.profiles.find(function (x) { return x.id === url.searchParams.get("id"); });
+  if (!p || !p.photoExt) throw httpError(404, "No picture.");
+  if (p.userId !== user.id) {
+    const app = requireApproved(user, "coach");
+    if (!p.showPhoto || coachPlayers(app).indexOf(p) === -1) throw httpError(404, "No picture.");
+  }
+  let buf;
+  try { buf = fs.readFileSync(photoPath(p)); } catch (e) { throw httpError(404, "No picture."); }
+  send(res, 200, PHOTO_MIME[p.photoExt], buf, { "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff" });
+}
+
 function summaryOf(p, app) {
   return {
+    photo: photoUrl(p, false), hasVideo: highlightsOf(p).length > 0,
     id: p.id, name: app.fullName, sport: p.sport, position: p.position, gradYear: p.gradYear,
     height: p.height, weight: p.weight, hsSchool: p.hsSchool, city: p.city, state: p.state, gpa: p.gpa,
     status: p.status, minor: !!app.minor, level: app.level, allowMessages: !!p.allowMessages,
@@ -1206,10 +1271,21 @@ function summaryOf(p, app) {
   };
 }
 
+// The player's own view of their profile: includes their picture and which schools looked
+function ownerProfile(p, app) {
+  const out = fullProfile(p, app);
+  out.photo = photoUrl(p, true);
+  out.viewedBy = (p.views || []).filter(function (v) { return v.time > Date.now() - 30 * 86400000; })
+    .sort(function (a, b) { return b.time - a.time; })
+    .map(function (v) { return { school: teamName(v.teamId), time: v.time }; });
+  return out;
+}
+
 function fullProfile(p, app) {
   const s = summaryOf(p, app);
   s.position2 = p.position2; s.club = p.club; s.sat = p.sat; s.act = p.act; s.major = p.major;
-  s.measurables = p.measurables; s.stats = p.stats; s.highlightUrl = p.highlightUrl; s.bio = p.bio;
+  s.measurables = p.measurables; s.stats = p.stats; s.highlights = highlightsOf(p); s.highlightUrl = s.highlights[0] ? s.highlights[0].url : ""; s.bio = p.bio;
+  s.showPhoto = !!p.showPhoto;
   s.committedTo = p.committedTo; s.offers = p.offers; s.active = !!p.active;
   return s;
 }
@@ -1282,7 +1358,7 @@ function recruitMe(res, user) {
     if (app.role === "player") {
       const p = ensureProfile(app);
       saveRdb();
-      out.profile = fullProfile(p, app);
+      out.profile = ownerProfile(p, app);
       out.positions = POSITIONS[p.sport];
       out.measurables = MEASURABLES[p.sport];
     }
@@ -1311,9 +1387,15 @@ async function saveProfile(req, res, user) {
     height: num(b.height, 48, 96, "Height", 0), weight: num(b.weight, 80, 450, "Weight", 0),
     club: clean(b.club, 60), gpa: num(b.gpa, 0, 4.5, "GPA", 2),
     sat: num(b.sat, 400, 1600, "SAT", 0), act: num(b.act, 1, 36, "ACT", 0),
-    major: clean(b.major, 60), highlightUrl: httpsUrl(b.highlightUrl, VIDEO_HOSTS, "The highlight video link"),
+    major: clean(b.major, 60),
     bio: clean(b.bio, 600), committedTo: clean(b.committedTo, 60)
   };
+  const rawLinks = Array.isArray(b.highlights) ? b.highlights : (b.highlightUrl ? [{ url: b.highlightUrl }] : []);
+  next.highlights = rawLinks.slice(0, 4).map(function (h) {
+    return { url: httpsUrl(h && h.url, VIDEO_HOSTS, "A highlight video link"), title: clean(h && h.title, 40) };
+  }).filter(function (h) { return h.url; });
+  next.highlightUrl = next.highlights[0] ? next.highlights[0].url : "";
+  next.showPhoto = b.showPhoto === true && !!p.photoExt;
   next.status = ["open", "committed", "signed"].indexOf(b.status) !== -1 ? b.status : "open";
   if (next.status === "open") next.committedTo = "";
 
@@ -1334,6 +1416,7 @@ async function saveProfile(req, res, user) {
   }).filter(function (o) { return o.school; });
 
   [next.bio, next.club, next.major, next.committedTo].concat(
+    next.highlights.map(function (h) { return h.title; }),
     next.stats.map(function (r) { return r.season + " " + r.line; }),
     next.offers.map(function (o) { return o.school; })
   ).forEach(checkText);
@@ -1346,7 +1429,7 @@ async function saveProfile(req, res, user) {
 
   Object.assign(p, next, { updated: Date.now() });
   saveRdb();
-  sendJson(res, 200, { profile: fullProfile(p, app) });
+  sendJson(res, 200, { profile: ownerProfile(p, app) });
 }
 
 // ----- Coach: search, view, board -----
@@ -1357,31 +1440,58 @@ function coachPlayers(app) {
   });
 }
 
+const SEARCH_PAGE = 40;
+const BOARD_STAGES = ["watch", "interested", "contacted", "visit", "offered"];
+
 function searchPlayers(url, res, user) {
   const app = requireApproved(user, "coach");
   if (limited("rsearch:" + user.id, 150, 3600000)) throw httpError(429, "Too many searches. Please wait a bit.");
   const q = url.searchParams;
   const sport = q.get("sport") || "", year = q.get("year") || "", pos = q.get("pos") || "";
-  const state = (q.get("state") || "").toUpperCase(), status = q.get("status") || "";
+  const state = (q.get("state") || "").toUpperCase(), status = q.get("status") || "", level = q.get("level") || "";
   const minGpa = parseFloat(q.get("minGpa") || ""), text = (q.get("q") || "").toLowerCase().trim();
+  const minHt = parseInt(q.get("minHt") || "", 10), maxHt = parseInt(q.get("maxHt") || "", 10);
+  const minWt = parseInt(q.get("minWt") || "", 10), maxWt = parseInt(q.get("maxWt") || "", 10);
+  const wantVideo = q.get("video") === "1", wantMsg = q.get("msg") === "1";
+  const sort = q.get("sort") || "updated";
+  const offset = Math.max(0, parseInt(q.get("offset") || "0", 10) || 0);
 
-  let list = coachPlayers(app).filter(function (p) {
-    const pa = rdb.apps.find(function (a) { return a.userId === p.userId; });
+  const rows = coachPlayers(app).map(function (p) {
+    return { p: p, a: rdb.apps.find(function (a) { return a.userId === p.userId; }) };
+  }).filter(function (r) {
+    const p = r.p;
     if (sport && p.sport !== sport) return false;
     if (year && String(p.gradYear) !== year) return false;
     if (pos && p.position !== pos && p.position2 !== pos) return false;
     if (state && p.state !== state) return false;
     if (status && p.status !== status) return false;
+    if (level && r.a.level !== level) return false;
     if (isFinite(minGpa) && (p.gpa === null || p.gpa < minGpa)) return false;
-    if (text && (pa.fullName + " " + p.hsSchool + " " + p.city).toLowerCase().indexOf(text) === -1) return false;
+    if (isFinite(minHt) && (!p.height || p.height < minHt)) return false;
+    if (isFinite(maxHt) && (!p.height || p.height > maxHt)) return false;
+    if (isFinite(minWt) && (!p.weight || p.weight < minWt)) return false;
+    if (isFinite(maxWt) && (!p.weight || p.weight > maxWt)) return false;
+    if (wantVideo && highlightsOf(p).length === 0) return false;
+    if (wantMsg && !p.allowMessages) return false;
+    if (text && (r.a.fullName + " " + p.hsSchool + " " + p.city).toLowerCase().indexOf(text) === -1) return false;
     return true;
   });
-  list.sort(function (a, b) { return b.updated - a.updated; });
-  const total = list.length;
-  const out = list.slice(0, 60).map(function (p) {
-    return summaryOf(p, rdb.apps.find(function (a) { return a.userId === p.userId; }));
+  const by = {
+    updated: function (x, y) { return y.p.updated - x.p.updated; },
+    gpa: function (x, y) { return (y.p.gpa || 0) - (x.p.gpa || 0); },
+    height: function (x, y) { return (y.p.height || 0) - (x.p.height || 0); },
+    weight: function (x, y) { return (y.p.weight || 0) - (x.p.weight || 0); },
+    year: function (x, y) { return x.p.gradYear - y.p.gradYear || y.p.updated - x.p.updated; },
+    name: function (x, y) { return x.a.fullName.localeCompare(y.a.fullName); },
+    complete: function (x, y) { return completeness(y.p) - completeness(x.p); }
+  };
+  rows.sort(by[sort] || by.updated);
+  const out = rows.slice(offset, offset + SEARCH_PAGE).map(function (r) {
+    const s = summaryOf(r.p, r.a);
+    s.onBoard = (app.board || []).indexOf(r.p.id) !== -1;
+    return s;
   });
-  sendJson(res, 200, { players: out, total: total, board: app.board || [], sports: app.sports });
+  sendJson(res, 200, { players: out, total: rows.length, offset: offset, pageSize: SEARCH_PAGE, board: app.board || [], sports: app.sports });
 }
 
 function viewPlayer(url, res, user) {
@@ -1391,7 +1501,16 @@ function viewPlayer(url, res, user) {
   if (!p) throw httpError(404, "That profile isn't available.");
   const pa = rdb.apps.find(function (a) { return a.userId === p.userId; });
   const thread = rdb.threads.find(function (t) { return t.coachId === user.id && t.playerId === p.userId; });
+  // Remember that this school looked (the player sees school names only, never coach names)
+  p.views = p.views || [];
+  const seen = p.views.find(function (v) { return v.teamId === app.teamId; });
+  if (seen) seen.time = Date.now();
+  else p.views.push({ teamId: app.teamId, time: Date.now() });
+  if (p.views.length > 100) p.views = p.views.sort(function (a, b) { return b.time - a.time; }).slice(0, 100);
+  saveRdb();
   const out = fullProfile(p, pa);
+  const meta = (app.boardMeta || {})[p.id] || {};
+  out.stage = meta.stage || ""; out.note = meta.note || "";
   out.onBoard = (app.board || []).indexOf(p.id) !== -1;
   out.threadId = thread ? thread.id : "";
   sendJson(res, 200, { profile: out });
@@ -1404,6 +1523,7 @@ async function boardToggle(req, res, user) {
   if (!p) throw httpError(404, "That profile isn't available.");
   app.board = (app.board || []).filter(function (id) { return id !== p.id; });
   if (b.on === true) app.board.push(p.id);
+  else if (app.boardMeta) delete app.boardMeta[p.id];
   if (app.board.length > 200) throw httpError(400, "Your board is full.");
   saveRdb();
   sendJson(res, 200, { board: app.board });
@@ -1412,8 +1532,25 @@ async function boardToggle(req, res, user) {
 function boardList(res, user) {
   const app = requireApproved(user, "coach");
   const list = coachPlayers(app).filter(function (p) { return (app.board || []).indexOf(p.id) !== -1; })
-    .map(function (p) { return summaryOf(p, rdb.apps.find(function (a) { return a.userId === p.userId; })); });
-  sendJson(res, 200, { players: list });
+    .map(function (p) {
+      const s = summaryOf(p, rdb.apps.find(function (a) { return a.userId === p.userId; }));
+      const meta = (app.boardMeta || {})[p.id] || {};
+      s.stage = meta.stage || ""; s.note = meta.note || ""; s.onBoard = true;
+      return s;
+    });
+  sendJson(res, 200, { players: list, stages: BOARD_STAGES });
+}
+
+// Private to the coach: where this player is in the coach's process, plus a note
+async function boardNote(req, res, user) {
+  const app = requireApproved(user, "coach");
+  const b = await readJson(req, 4000);
+  if ((app.board || []).indexOf(b.id) === -1) throw httpError(404, "Add the player to your board first.");
+  const stage = BOARD_STAGES.indexOf(b.stage) !== -1 ? b.stage : "";
+  app.boardMeta = app.boardMeta || {};
+  app.boardMeta[b.id] = { stage: stage, note: clean(b.note, 400) };
+  saveRdb();
+  sendJson(res, 200, { ok: true });
 }
 
 // ----- Messages -----
@@ -1529,6 +1666,7 @@ async function deleteMyRecruiting(req, res, user) {
   rdb.threads = rdb.threads.filter(function (t) { return gone.indexOf(t.id) === -1; });
   rdb.messages = rdb.messages.filter(function (m) { return gone.indexOf(m.threadId) === -1; });
   rdb.reports = rdb.reports.filter(function (r) { return gone.indexOf(r.threadId) === -1; });
+  rdb.profiles.forEach(function (p) { if (p.userId === user.id) removePhotoFile(p); });
   rdb.profiles = rdb.profiles.filter(function (p) { return p.userId !== user.id; });
   rdb.apps = rdb.apps.filter(function (a) { return a.userId !== user.id; });
   rdb.accounts = rdb.accounts.filter(function (a) { return a.id !== user.id; });
@@ -1568,6 +1706,14 @@ function adminRecruit(res) {
 }
 
 // Read-only list of every player profile and coach account (admins only)
+function adminPhoto(url, res) {
+  const p = rdb.profiles.find(function (x) { return x.id === url.searchParams.get("id"); });
+  if (!p || !p.photoExt) throw httpError(404, "No picture.");
+  let buf;
+  try { buf = fs.readFileSync(photoPath(p)); } catch (e) { throw httpError(404, "No picture."); }
+  send(res, 200, PHOTO_MIME[p.photoExt], buf, { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+}
+
 function adminDirectory(res) {
   function uname(a) { return accountEmail(a.userId); }
   const players = [], coaches = [];
@@ -1586,7 +1732,8 @@ function adminDirectory(res) {
         profile: p ? {
           active: !!p.active, allowMessages: !!p.allowMessages, position: p.position, position2: p.position2,
           height: p.height, weight: p.weight, club: p.club, gpa: p.gpa, sat: p.sat, act: p.act, major: p.major,
-          measurables: p.measurables || {}, stats: p.stats || [], highlightUrl: p.highlightUrl, bio: p.bio,
+          measurables: p.measurables || {}, stats: p.stats || [], highlightUrl: p.highlightUrl, highlights: highlightsOf(p),
+          profileId: p.id, hasPhoto: !!p.photoExt, showPhoto: !!p.showPhoto, bio: p.bio,
           committedTo: p.committedTo, offers: p.offers || [], complete: completeness(p), updated: p.updated
         } : null
       });
@@ -1601,6 +1748,13 @@ async function adminRecruitAction(req, res, action) {
     const r = rdb.reports.find(function (x) { return x.id === b.id; });
     if (!r) throw httpError(404, "Report not found.");
     r.resolved = true;
+    saveRdb();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (action === "remove-photo") {
+    const p = rdb.profiles.find(function (x) { return x.id === b.id; });
+    if (!p) throw httpError(404, "Profile not found.");
+    removePhotoFile(p);
     saveRdb();
     return sendJson(res, 200, { ok: true });
   }
@@ -1653,6 +1807,7 @@ async function handleRecruit(req, res, url) {
     const admin = requireAdmin(requireUser(currentUser(req)));
     if (route === "GET /recruit/admin/overview") return adminRecruit(res);
     if (route === "GET /recruit/admin/directory") return adminDirectory(res);
+    if (route === "GET /recruit/admin/photo") return adminPhoto(url, res);
     if (req.method === "POST") return adminRecruitAction(req, res, url.pathname.slice("/recruit/admin/".length));
     throw httpError(404, "Not found.");
   }
@@ -1665,6 +1820,9 @@ async function handleRecruit(req, res, url) {
     case "POST /recruit/profile": return saveProfile(req, res, user);
     case "GET /recruit/players": return searchPlayers(url, res, user);
     case "GET /recruit/player": return viewPlayer(url, res, user);
+    case "POST /recruit/photo": return savePhoto(req, res, user);
+    case "GET /recruit/photo": return sendPhoto(url, res, user);
+    case "POST /recruit/board-note": return boardNote(req, res, user);
     case "POST /recruit/board": return boardToggle(req, res, user);
     case "GET /recruit/board": return boardList(res, user);
     case "POST /recruit/start": return startThread(req, res, user);
