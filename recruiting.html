@@ -362,6 +362,21 @@ label.field small { font-weight: 400; color: var(--muted); }
 .rc-bar { margin: 0 0 0.8rem; color: var(--muted); font-size: 0.85rem; }
 .rc-check { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.4rem 0 0.8rem; font-size: 0.9rem; }
 .rc-check input { margin-top: 0.2rem; flex: none; }
+
+/* Photos, highlights, search */
+.avatar.photo { object-fit: cover; background: #222; }
+.hl-btn { display: inline-block; text-decoration: none; line-height: 1.7; margin: 0 0.4rem 0.4rem 0; }
+.photo-box { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.photo-thumb { width: 96px; height: 96px; border-radius: 12px; object-fit: cover; flex: 0 0 auto; background: var(--thead); }
+.photo-thumb.empty { display: grid; place-items: center; color: #fff; font-size: 0.75rem; text-align: center; }
+.pthumb { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex: 0 0 auto; }
+.pthumb.empty { display: grid; place-items: center; background: var(--accent); color: #fff; font-weight: 800; font-size: 0.95rem; }
+.pmain { flex: 1 1 auto; min-width: 0; text-align: left; }
+.pitem { justify-content: flex-start; }
+.pitem .right { margin-left: auto; }
+.more-filters { margin: 0.6rem 0 0.8rem; }
+.more-filters summary { cursor: pointer; font-weight: 700; margin-bottom: 0.6rem; }
+@media (max-width: 560px) { .pitem .right { display: none; } }
 </style>
 </head>
 
@@ -582,7 +597,8 @@ var POSITIONS = {
 };
 var MEAS_LABELS = { forty: "40-yard dash (sec)", vertical: "Vertical (in)", bench: "Bench (lbs)", squat: "Squat (lbs)", wingspan: "Wingspan (in)", sprint: "3/4 court sprint (sec)" };
 
-var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport: "", year: "", pos: "", state: "", status: "", minGpa: "", q: "" } };
+var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport: "", year: "", pos: "", state: "", status: "", minGpa: "", q: "", level: "", minHt: "", maxHt: "", minWt: "", maxWt: "", video: "", msg: "", sort: "updated" }, offset: 0, boardStage: "" };
+var STAGE_NAMES = { watch: "Watching", interested: "Interested", contacted: "Contacted", visit: "Visit planned", offered: "Offered" };
 
 function show(id) {
   ["loading", "v-login", "v-code", "v-apply", "v-status", "v-main"].forEach(function (x) { $(x).hidden = x !== id; });
@@ -780,10 +796,15 @@ function profileHtml(p, forCoach) {
     return "<tr><td>" + esc(o.school) + "</td><td>" + esc({ offer: "Offer", interest: "Interest", visit: "Visit" }[o.status] || o.status) + "</td></tr>";
   }).join("");
   var video = "";
-  if (p.highlightUrl && /^https:\/\//.test(p.highlightUrl)) {
-    video = '<h3>Highlights</h3><p><a class="btn btn-dark" style="display:inline-block;text-decoration:none;line-height:1.7" href="' + esc(p.highlightUrl) + '" target="_blank" rel="noopener noreferrer">Watch highlight video</a></p>';
+  var links = (p.highlights || []).filter(function (h) { return /^https:\/\//.test(h.url); });
+  if (links.length) {
+    video = "<h3>Highlights</h3><p>" + links.map(function (h, i) {
+      return '<a class="btn btn-dark hl-btn" href="' + esc(h.url) + '" target="_blank" rel="noopener noreferrer">&#9654; ' + esc(h.title || "Highlight video " + (i + 1)) + "</a>";
+    }).join(" ") + "</p>";
   }
-  return '<article class="card prof"><div class="prof-hero"><div class="avatar" aria-hidden="true">' + esc(initials(p.name)) + "</div><div>" +
+  var avatar = p.photo ? '<img class="avatar photo" src="' + esc(p.photo) + '" alt="" draggable="false">'
+    : '<div class="avatar" aria-hidden="true">' + esc(initials(p.name)) + "</div>";
+  return '<article class="card prof"><div class="prof-hero">' + avatar + "<div>" +
     "<h2>" + esc(p.name) + "</h2>" +
     '<div class="prof-sub">' + esc(SPORT_NAMES[p.sport]) + " · Class of " + esc(p.gradYear) + " · " + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + "</div>" +
     '<div class="prof-badges"><span class="rc-badge ' + (p.status === "open" ? "good" : "warn") + '">' + esc(status) + "</span>" +
@@ -811,6 +832,38 @@ function offerRow(o) {
     '<label class="field">Status<select class="of-status"><option value="interest"' + (s === "interest" ? " selected" : "") + '>Interest</option><option value="visit"' + (s === "visit" ? " selected" : "") + '>Visit</option><option value="offer"' + (s === "offer" ? " selected" : "") + '>Offer</option></select></label>' +
     '<button class="mini-btn rm-row" type="button">Remove</button></div>';
 }
+function hlRow(h) {
+  return '<div class="rc-row"><label class="field">Title<input class="hl-title" maxlength="40" value="' + esc(h.title || "") + '" placeholder="2025 season highlights"></label>' +
+    '<label class="field">Link<input class="hl-url" type="url" value="' + esc(h.url || "") + '" placeholder="https://..."></label>' +
+    '<button class="mini-btn rm-row" type="button">Remove</button></div>';
+}
+function hlRows(p) {
+  var list = (p.highlights || []).length ? p.highlights : [{ url: "", title: "" }];
+  return list.map(hlRow).join("");
+}
+
+// Shrinks a picture to a 480px square JPEG in the browser, which also removes camera location data
+function resizePhoto(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function () {
+      var size = Math.min(img.width, img.height), out = Math.min(480, size);
+      var canvas = document.createElement("canvas");
+      canvas.width = out; canvas.height = out;
+      canvas.getContext("2d").drawImage(img, (img.width - size) / 2, (img.height - size) / 3 > 0 ? Math.max(0, (img.height - size) / 3) : 0, size, size, 0, 0, out, out);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("bad image")); };
+    img.src = url;
+  });
+}
+function viewedHtml(p) {
+  var v = p.viewedBy || [];
+  if (!p.active) return "";
+  return '<div class="card" style="margin-top:1rem"><h3>Schools that looked at your profile</h3><p class="muted">Last 30 days. You only see school names, never coach names.</p>' +
+    (v.length ? "<ul>" + v.map(function (x) { return "<li>" + esc(x.school) + ' <span class="muted">· ' + timeAgo(x.time) + "</span></li>"; }).join("") + "</ul>" : "<p>No views yet. Add a picture, a highlight video and your stats to stand out.</p>") + "</div>";
+}
 function renderProfileEditor() {
   var p = S.me.profile;
   var ft = p.height ? Math.floor(p.height / 12) : "", inch = p.height ? p.height % 12 : "";
@@ -836,7 +889,12 @@ function renderProfileEditor() {
     '<div class="rc-section"><h3>Measurables</h3><div class="rc-form-grid">' + meas + "</div>" +
     '<label class="field">Club or AAU team<input id="pf-club" maxlength="60" value="' + esc(p.club) + '"></label></div>' +
     '<div class="rc-section"><h3>Season stats</h3><div id="stat-rows">' + (p.stats || []).map(statRow).join("") + '</div><button class="btn btn-plain" id="add-stat" type="button">Add a season</button></div>' +
-    '<div class="rc-section"><h3>Highlights and about</h3><label class="field">Highlight video link<small> (YouTube, Hudl or Vimeo, starting with https://)</small><input id="pf-video" type="url" value="' + esc(p.highlightUrl) + '"></label>' +
+    '<div class="rc-section"><h3>Profile picture</h3><div class="photo-box">' + (p.photo ? '<img class="photo-thumb" id="ph-img" src="' + esc(p.photo) + '" alt="Your profile picture">' : '<div class="photo-thumb empty" id="ph-img">No picture</div>') +
+    '<div><p class="muted">A clear head-and-shoulders photo works best. It is resized and saved on this site only. Only verified coaches can see it, and only if you tick the box below.</p>' +
+    '<input id="ph-file" type="file" accept="image/jpeg,image/png,image/webp" hidden> <button class="btn btn-plain" id="ph-pick" type="button">' + (p.photo ? "Change picture" : "Choose a picture") + "</button>" +
+    (p.photo ? ' <button class="mini-btn" id="ph-remove" type="button">Remove</button>' : "") + '<p class="error" id="ph-err" role="alert"></p></div></div>' +
+    '<label class="check"><input type="checkbox" id="pf-showphoto"' + (p.showPhoto ? " checked" : "") + (p.photo ? "" : " disabled") + '><span>Show my picture to verified coaches.</span></label></div>' +
+    '<div class="rc-section"><h3>Highlights and about</h3><p class="muted">Add up to 4 video links (YouTube, Hudl or Vimeo, starting with https://).</p><div id="hl-rows">' + hlRows(p) + '</div><button class="btn btn-plain" id="add-hl" type="button">Add a video link</button>' +
     '<label class="field">About me<small> (up to 600 characters. No emails, phone numbers or links)</small><textarea id="pf-bio" maxlength="600">' + esc(p.bio) + "</textarea></label></div>" +
     '<div class="rc-section"><h3>Recruiting status</h3><div class="rc-two"><label class="field">Status<select id="pf-status"><option value="open"' + (p.status === "open" ? " selected" : "") + '>Open to offers</option><option value="committed"' + (p.status === "committed" ? " selected" : "") + '>Committed</option><option value="signed"' + (p.status === "signed" ? " selected" : "") + '>Signed</option></select></label>' +
     '<label class="field">School<input id="pf-committed" maxlength="60" value="' + esc(p.committedTo) + '"></label></div>' +
@@ -845,7 +903,7 @@ function renderProfileEditor() {
     '<label class="check"><input type="checkbox" id="pf-active"' + (p.active ? " checked" : "") + '><span><b>Show my profile to verified coaches.</b> Only approved SWAC and MEAC coaches who recruit your sport can see it. Needs a position, height and weight.</span></label>' +
     '<label class="check"><input type="checkbox" id="pf-msg"' + (p.allowMessages ? " checked" : "") + '><span><b>Let those coaches message me here.</b> Your email and phone stay hidden. You can block or report any coach.</span></label></div>' +
     '<button class="btn btn-wide" type="submit">Save profile</button><p class="rc-ok" id="pf-ok" role="status"></p><p class="error" id="pf-err" role="alert"></p></form>' +
-    '<div><h3 style="margin-bottom:0.5rem">How coaches see you</h3><div id="pf-preview"></div></div></div>';
+    '<div><h3 style="margin-bottom:0.5rem">How coaches see you</h3><div id="pf-preview"></div>' + viewedHtml(p) + "</div></div>";
   var form = $("pf");
   form.addEventListener("input", updatePreview);
   form.addEventListener("change", updatePreview);
@@ -853,6 +911,26 @@ function renderProfileEditor() {
   $("add-stat").addEventListener("click", function () {
     if ($("stat-rows").children.length >= 6) return;
     $("stat-rows").insertAdjacentHTML("beforeend", statRow({ season: "", line: "" }));
+  });
+  $("add-hl").addEventListener("click", function () {
+    if ($("hl-rows").children.length >= 4) return;
+    $("hl-rows").insertAdjacentHTML("beforeend", hlRow({ url: "", title: "" }));
+  });
+  $("ph-pick").addEventListener("click", function () { $("ph-file").click(); });
+  $("ph-file").addEventListener("change", async function () {
+    var file = $("ph-file").files[0];
+    $("ph-err").textContent = "";
+    if (!file) return;
+    try {
+      var data = await resizePhoto(file);
+      var r = await api("/recruit/photo", { data: data });
+      if (!r.ok) { $("ph-err").textContent = r.data.error || "Could not save the picture."; return; }
+      keepFormAndRefresh(r.data.profile);
+    } catch (e) { $("ph-err").textContent = "That file couldn't be read as a picture."; }
+  });
+  if ($("ph-remove")) $("ph-remove").addEventListener("click", async function () {
+    var r = await api("/recruit/photo", { remove: true });
+    if (r.ok) keepFormAndRefresh(r.data.profile);
   });
   $("add-offer").addEventListener("click", function () {
     if ($("offer-rows").children.length >= 8) return;
@@ -863,6 +941,12 @@ function renderProfileEditor() {
     if (rm) { rm.parentNode.remove(); updatePreview(); }
   });
   updatePreview();
+}
+// After a picture change, redraw the editor but keep what was typed
+function keepFormAndRefresh(profile) {
+  var typed = readForm();
+  S.me.profile = Object.assign({}, profile, typed, { photo: profile.photo, showPhoto: profile.showPhoto && typed.showPhoto });
+  renderProfileEditor();
 }
 function readForm() {
   var p = S.me.profile;
@@ -876,7 +960,10 @@ function readForm() {
     stats: Array.prototype.map.call($("stat-rows").children, function (row) {
       return { season: row.querySelector(".st-season").value, line: row.querySelector(".st-line").value };
     }),
-    highlightUrl: $("pf-video").value, bio: $("pf-bio").value, status: $("pf-status").value, committedTo: $("pf-committed").value,
+    highlights: Array.prototype.map.call($("hl-rows").children, function (row) {
+      return { title: row.querySelector(".hl-title").value, url: row.querySelector(".hl-url").value };
+    }).filter(function (h) { return h.url.trim(); }),
+    showPhoto: $("pf-showphoto").checked, bio: $("pf-bio").value, status: $("pf-status").value, committedTo: $("pf-committed").value,
     offers: Array.prototype.map.call($("offer-rows").children, function (row) {
       return { school: row.querySelector(".of-school").value, status: row.querySelector(".of-status").value };
     }),
@@ -886,6 +973,7 @@ function readForm() {
 function updatePreview() {
   var f = readForm(), p = S.me.profile;
   var view = Object.assign({}, p, f, {
+    photo: p.photo,
     height: f.height ? Number(f.height) : null, weight: f.weight ? Number(f.weight) : null,
     gpa: f.gpa === "" ? null : Number(f.gpa), sat: f.sat, act: f.act,
     stats: f.stats.filter(function (r) { return r.season || r.line; }), offers: f.offers.filter(function (o) { return o.school; })
@@ -903,6 +991,15 @@ async function saveProfile(event) {
 }
 
 /* ---------- Coach: find players ---------- */
+function htOpts(sel) {
+  var out = '<option value="">Any</option>';
+  for (var n = 60; n <= 84; n++) out += '<option value="' + n + '"' + (String(sel) === String(n) ? " selected" : "") + ">" + fmtHeight(n) + "</option>";
+  return out;
+}
+function sortOpts(sel) {
+  return [["updated", "Recently updated"], ["complete", "Most complete profile"], ["gpa", "GPA (high to low)"], ["height", "Height (tall to short)"], ["weight", "Weight (heavy to light)"], ["year", "Class year"], ["name", "Name (A to Z)"]]
+    .map(function (o) { return '<option value="' + o[0] + '"' + (sel === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("");
+}
 function renderFind() {
   var app = S.me.app, f = S.filters;
   var sports = app.sports.length > 1 ? '<option value="">All my sports</option>' : "";
@@ -921,37 +1018,64 @@ function renderFind() {
     '<label class="field">Status<select id="f-status"><option value="">Any</option><option value="open"' + (f.status === "open" ? " selected" : "") + '>Open to offers</option><option value="committed"' + (f.status === "committed" ? " selected" : "") + '>Committed</option><option value="signed"' + (f.status === "signed" ? " selected" : "") + '>Signed</option></select></label>' +
     '<label class="field">Min GPA<input id="f-gpa" inputmode="decimal" value="' + esc(f.minGpa) + '"></label>' +
     '<label class="field">Name or school<input id="f-q" value="' + esc(f.q) + '"></label></div>' +
-    '<button class="btn" type="submit">Search</button></form><div id="results" style="margin-top:1rem"></div>';
+    '<details class="more-filters"' + (f.level || f.minHt || f.maxHt || f.minWt || f.maxWt || f.video || f.msg ? " open" : "") + '><summary>More filters</summary><div class="filters">' +
+    '<label class="field">Level<select id="f-level"><option value="">Any</option><option value="highschool"' + (f.level === "highschool" ? " selected" : "") + '>High school</option><option value="transfer"' + (f.level === "transfer" ? " selected" : "") + '>Transfer / JUCO</option></select></label>' +
+    '<label class="field">Min height<select id="f-minht">' + htOpts(f.minHt) + '</select></label>' +
+    '<label class="field">Max height<select id="f-maxht">' + htOpts(f.maxHt) + '</select></label>' +
+    '<label class="field">Min weight (lbs)<input id="f-minwt" inputmode="numeric" value="' + esc(f.minWt) + '"></label>' +
+    '<label class="field">Max weight (lbs)<input id="f-maxwt" inputmode="numeric" value="' + esc(f.maxWt) + '"></label></div>' +
+    '<label class="check"><input type="checkbox" id="f-video"' + (f.video ? " checked" : "") + '><span>Has a highlight video</span></label>' +
+    '<label class="check"><input type="checkbox" id="f-msg"' + (f.msg ? " checked" : "") + '><span>Accepting messages</span></label></details>' +
+    '<div class="rc-row" style="align-items:end"><label class="field">Sort by<select id="f-sort">' + sortOpts(f.sort) + '</select></label><button class="btn" type="submit">Search</button></div></form><div id="results" style="margin-top:1rem"></div>';
   $("f-sport").addEventListener("change", function () { S.filters.sport = $("f-sport").value; S.filters.pos = ""; renderFind(); });
   $("ff").addEventListener("submit", function (event) {
     event.preventDefault();
-    S.filters = { sport: $("f-sport").value, year: $("f-year").value, pos: $("f-pos").value, state: $("f-state").value, status: $("f-status").value, minGpa: $("f-gpa").value, q: $("f-q").value };
-    runSearch();
+    S.filters = { sport: $("f-sport").value, year: $("f-year").value, pos: $("f-pos").value, state: $("f-state").value, status: $("f-status").value, minGpa: $("f-gpa").value, q: $("f-q").value,
+      level: $("f-level").value, minHt: $("f-minht").value, maxHt: $("f-maxht").value, minWt: $("f-minwt").value, maxWt: $("f-maxwt").value,
+      video: $("f-video").checked ? "1" : "", msg: $("f-msg").checked ? "1" : "", sort: $("f-sort").value };
+    runSearch(0);
   });
-  runSearch();
+  runSearch(0);
 }
 function listHtml(players) {
   if (!players.length) return '<div class="card muted">No players match yet. Profiles appear here when players turn them on.</div>';
   return '<div class="plist">' + players.map(function (p) {
-    return '<button class="pitem" type="button" data-id="' + esc(p.id) + '"><span><b>' + esc(p.name) + "</b>" +
+    var thumb = p.photo ? '<img class="pthumb" src="' + esc(p.photo) + '" alt="" loading="lazy" draggable="false">' : '<span class="pthumb empty" aria-hidden="true">' + esc(initials(p.name)) + "</span>";
+    return '<button class="pitem" type="button" data-id="' + esc(p.id) + '">' + thumb + '<span class="pmain"><b>' + esc(p.name) + (p.hasVideo ? ' <span class="rc-badge">&#9654; Video</span>' : "") + (p.stage ? ' <span class="rc-badge good">' + esc(STAGE_NAMES[p.stage] || p.stage) + "</span>" : p.onBoard ? ' <span class="rc-badge">On board</span>' : "") + "</b>" +
       "<small>" + esc(SPORT_NAMES[p.sport]) + " · " + esc(p.position || "No position yet") + " · Class of " + esc(p.gradYear) + (p.height ? " · " + fmtHeight(p.height) : "") + (p.weight ? " " + p.weight + " lbs" : "") + "</small>" +
       "<small>" + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + (p.gpa !== null ? " · GPA " + Number(p.gpa).toFixed(2) : "") + "</small></span>" +
       '<span class="right">' + (p.status !== "open" ? esc(p.status) + "<br>" : "") + (p.minor ? "Under 18<br>" : "") + "Profile " + p.complete + "%<br>Updated " + timeAgo(p.updated) + "</span></button>";
   }).join("") + "</div>";
 }
-async function runSearch() {
+var found = [];
+async function runSearch(offset) {
   var f = S.filters;
-  var q = "sport=" + encodeURIComponent(f.sport) + "&year=" + encodeURIComponent(f.year) + "&pos=" + encodeURIComponent(f.pos) +
-    "&state=" + encodeURIComponent(f.state) + "&status=" + encodeURIComponent(f.status) + "&minGpa=" + encodeURIComponent(f.minGpa) + "&q=" + encodeURIComponent(f.q);
-  $("results").innerHTML = '<div class="card muted">Searching&hellip;</div>';
+  var q = Object.keys(f).map(function (k) { return k + "=" + encodeURIComponent(f[k]); }).join("&") + "&offset=" + (offset || 0);
+  if (!offset) { found = []; $("results").innerHTML = '<div class="card muted">Searching&hellip;</div>'; }
   var r = await api("/recruit/players?" + q);
   if (!r.ok) { $("results").innerHTML = '<div class="card error">' + esc(r.data.error || "Could not search.") + "</div>"; return; }
-  $("results").innerHTML = '<p class="muted" style="margin-bottom:0.5rem">' + r.data.total + " player" + (r.data.total === 1 ? "" : "s") + (r.data.total > 60 ? " (showing 60, narrow your search)" : "") + "</p>" + listHtml(r.data.players);
+  found = found.concat(r.data.players);
+  var more = found.length < r.data.total;
+  $("results").innerHTML = '<p class="muted" style="margin-bottom:0.5rem">' + r.data.total + " player" + (r.data.total === 1 ? "" : "s") + " found</p>" + listHtml(found) +
+    (more ? '<p style="margin-top:0.8rem;text-align:center"><button class="btn btn-plain" id="more-btn" type="button">Show more</button></p>' : "");
+  if (more) $("more-btn").addEventListener("click", function () { runSearch(found.length); });
 }
 async function renderBoard() {
-  $("m-panel").innerHTML = '<div class="card"><h2>My board</h2><p class="muted">Players you saved. Players who turn their profile off disappear from this list.</p></div><div id="results" style="margin-top:1rem"></div>';
+  $("m-panel").innerHTML = '<div class="card"><h2>My board</h2><p class="muted">Players you saved, with a stage and private notes only you can see. Players who turn their profile off disappear from this list.</p>' +
+    '<div class="rc-row" style="align-items:end"><label class="field">Show<select id="b-stage"></select></label></div></div><div id="results" style="margin-top:1rem"></div>';
   var r = await api("/recruit/board");
-  $("results").innerHTML = r.ok ? listHtml(r.data.players) : '<div class="card error">' + esc(r.data.error || "Could not load.") + "</div>";
+  if (!r.ok) { $("results").innerHTML = '<div class="card error">' + esc(r.data.error || "Could not load.") + "</div>"; return; }
+  var all = r.data.players;
+  $("b-stage").innerHTML = '<option value="">Everyone (' + all.length + ")</option>" + r.data.stages.map(function (s) {
+    var n = all.filter(function (p) { return p.stage === s; }).length;
+    return '<option value="' + s + '"' + (S.boardStage === s ? " selected" : "") + ">" + STAGE_NAMES[s] + " (" + n + ")</option>";
+  }).join("");
+  function draw() {
+    S.boardStage = $("b-stage").value;
+    $("results").innerHTML = listHtml(all.filter(function (p) { return !S.boardStage || p.stage === S.boardStage; }));
+  }
+  $("b-stage").addEventListener("change", draw);
+  draw();
 }
 $("m-panel").addEventListener("click", function (event) {
   var item = event.target.closest(".pitem");
@@ -967,13 +1091,20 @@ async function openPlayer(id) {
     : '<span class="muted">This player isn\'t accepting messages right now.</span>';
   $("m-panel").innerHTML = '<p><button class="btn btn-plain" id="pl-back" type="button">&larr; Back</button></p>' +
     '<div class="prof-actions">' + msg + '<button class="btn btn-plain" id="pl-board" type="button">' + (p.onBoard ? "Remove from board" : "Add to board") + "</button></div>" +
+    '<div id="pl-board-box" class="card" style="margin-bottom:1rem"' + (p.onBoard ? "" : " hidden") + '><h3>Your private notes</h3><p class="muted">Only you can see these.</p>' +
+    '<div class="rc-row" style="align-items:end"><label class="field">Stage<select id="pl-stage"><option value="">No stage</option>' + Object.keys(STAGE_NAMES).map(function (s) { return '<option value="' + s + '"' + (p.stage === s ? " selected" : "") + ">" + STAGE_NAMES[s] + "</option>"; }).join("") + "</select></label></div>" +
+    '<label class="field">Note<textarea id="pl-note" maxlength="400" style="min-height:70px">' + esc(p.note || "") + '</textarea></label><button class="btn btn-plain" id="pl-note-save" type="button">Save note</button> <span class="rc-ok" id="pl-note-ok" role="status"></span></div>' +
     '<div id="pl-compose" hidden class="card" style="margin-bottom:1rem"><h3>First message</h3><p class="muted">Introduce yourself and your program. Contact details and links can\'t be shared here.</p>' +
     '<textarea id="pl-text" maxlength="1000" style="width:100%;min-height:110px;padding:0.6rem;border:1px solid var(--field);border-radius:6px;font-size:16px;background:var(--card);color:var(--text)"></textarea>' +
     '<p style="margin-top:0.6rem"><button class="btn" id="pl-send" type="button">Send</button></p><p class="error" id="pl-err" role="alert"></p></div>' + profileHtml(p, true);
   $("pl-back").addEventListener("click", renderTab);
   $("pl-board").addEventListener("click", async function () {
     var b = await api("/recruit/board", { id: p.id, on: !p.onBoard });
-    if (b.ok) { p.onBoard = !p.onBoard; $("pl-board").textContent = p.onBoard ? "Remove from board" : "Add to board"; }
+    if (b.ok) { p.onBoard = !p.onBoard; $("pl-board").textContent = p.onBoard ? "Remove from board" : "Add to board"; $("pl-board-box").hidden = !p.onBoard; }
+  });
+  $("pl-note-save").addEventListener("click", async function () {
+    var n = await api("/recruit/board-note", { id: p.id, stage: $("pl-stage").value, note: $("pl-note").value });
+    $("pl-note-ok").textContent = n.ok ? "Saved." : (n.data.error || "Could not save.");
   });
   if ($("pl-open")) $("pl-open").addEventListener("click", function () { S.tab = "mail"; S.convo = p.threadId; renderTabs(); renderTab(); });
   if ($("pl-msg")) $("pl-msg").addEventListener("click", function () { $("pl-compose").hidden = false; $("pl-text").focus(); });
