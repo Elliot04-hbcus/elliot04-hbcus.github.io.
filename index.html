@@ -1410,7 +1410,7 @@ async function fetchScheduleJson(sport, teamId, force, season, postseason) {
   if (!force && hit && Date.now() - hit.time < 120000) return hit.promise;
 
   var promise = fetchJson(CONFIG.apiBase + leagueOf(sport) + "/teams/" + teamId + "/schedule" +
-    (season || postseason ? "?" + [season ? "season=" + encodeURIComponent(season) : "", postseason ? "seasontype=3" : ""].filter(Boolean).join("&") : ""));
+    (season || postseason ? "?" + [season ? "season=" + encodeURIComponent(season) : "", postseason ? "seasontype=3" : (season ? "seasontype=2" : "")].filter(Boolean).join("&") : ""));
   rawScheduleCache[key] = { time: Date.now(), promise: promise };
   promise.catch(function () {
     if (rawScheduleCache[key] && rawScheduleCache[key].promise === promise) delete rawScheduleCache[key];
@@ -1546,6 +1546,8 @@ function toScheduleGame(event, teamId) {
 }
 
 async function loadSchedule(sport, teamId, force, season) {
+  // Always name the season: once the regular season ends, the feed's own default is the (empty) postseason or next year
+  if (!season) season = guessCurrentSeason(sport);
   var json = await fetchScheduleJson(sport, teamId, force, season);
   // The feed lists postseason games (bowls, playoffs, tournaments) separately, so ask for them too
   var post = null;
