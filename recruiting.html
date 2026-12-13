@@ -440,6 +440,19 @@ label.field small { font-weight: 400; color: var(--muted); }
     </form>
   </section>
 
+  <!-- Confirm email -->
+  <section class="card rc-narrow" id="v-email" hidden>
+    <h2>Confirm your email</h2>
+    <p>We sent a code to <strong id="em-addr"></strong>. Enter it below to continue. It works for 30 minutes. Check your spam folder too.</p>
+    <form id="em-form">
+      <label class="field">Code<input id="em-code" autocomplete="one-time-code" maxlength="12" style="text-transform:uppercase"></label>
+      <button class="btn" type="submit">Confirm</button>
+      <button class="btn btn-plain" id="em-resend" type="button">Send a new code</button>
+    </form>
+    <p class="rc-ok" id="em-info" role="status"></p>
+    <p class="error" id="em-err" role="alert"></p>
+  </section>
+
   <!-- Recovery code (shown once) -->
   <section class="card rc-narrow" id="v-code" hidden>
     <h2>Save your recovery code</h2>
@@ -601,8 +614,8 @@ var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport
 var STAGE_NAMES = { watch: "Watching", interested: "Interested", contacted: "Contacted", visit: "Visit planned", offered: "Offered" };
 
 function show(id) {
-  ["loading", "v-login", "v-code", "v-apply", "v-status", "v-main"].forEach(function (x) { $(x).hidden = x !== id; });
-  $("rc-bar").hidden = !(S.me && S.me.email && ["v-apply", "v-status", "v-main"].indexOf(id) !== -1);
+  ["loading", "v-login", "v-code", "v-email", "v-apply", "v-status", "v-main"].forEach(function (x) { $(x).hidden = x !== id; });
+  $("rc-bar").hidden = !(S.me && S.me.email && ["v-email", "v-apply", "v-status", "v-main"].indexOf(id) !== -1);
   if (S.me && S.me.email) $("rc-who").textContent = "Signed in as " + S.me.email + ".";
   window.scrollTo(0, 0);
 }
@@ -628,6 +641,7 @@ async function init() {
 
 function route() {
   var app = S.me.app;
+  if (S.me.needsEmail) { $("em-addr").textContent = S.me.email; $("em-err").textContent = ""; show("v-email"); return; }
   if (!app) { buildApply(); show("v-apply"); return; }
   if (app.status !== "approved") { buildStatus(app); show("v-status"); return; }
   buildMain();
@@ -1270,6 +1284,20 @@ $("lt-signup").addEventListener("click", function () { loginTab("signup"); });
 $("rl-forgot").addEventListener("click", function () { loginTab("recover"); });
 $("rr-back").addEventListener("click", function () { loginTab("login"); });
 
+$("em-form").addEventListener("submit", async function (e) {
+  e.preventDefault();
+  $("em-err").textContent = ""; $("em-info").textContent = "";
+  var r = await api("/recruit/email-confirm", { code: $("em-code").value });
+  if (!r.ok) { $("em-err").textContent = r.data.error || "That code isn't right."; return; }
+  $("em-code").value = "";
+  init();
+});
+$("em-resend").addEventListener("click", async function () {
+  $("em-err").textContent = ""; $("em-info").textContent = "";
+  var r = await api("/recruit/email-resend", {});
+  if (r.ok) $("em-info").textContent = "A new code is on its way.";
+  else $("em-err").textContent = r.data.error || "Could not send the code.";
+});
 function showCode(code) {
   $("rc-code").textContent = code;
   $("rc-copy").textContent = "Copy code";
