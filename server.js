@@ -1030,6 +1030,43 @@ async function newRecovery(acct) {
   return code;
 }
 
+// Confirm-your-email code for new recruiting accounts (only when email is set up)
+function issueEmailCode(acct) {
+  const code = shortCode();
+  acct.emailSalt = crypto.randomBytes(8).toString("hex");
+  acct.emailHash = sha256(acct.emailSalt + code);
+  acct.emailExp = Date.now() + 30 * 60000;
+  acct.emailTries = 0;
+  sendMail(acct.email, "Confirm your email for HBCU Surge Recruiting",
+    "Welcome to HBCU Surge Recruiting. Your code to confirm this email is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on the Recruiting page to continue.\n\nIf you didn't sign up, ignore this email." + emailFooter());
+}
+
+function emailPending(acct) { return !!(acct.needsEmail && !acct.emailVerified); }
+
+async function recruitEmailConfirm(req, res, user) {
+  const b = await readJson(req);
+  if (!emailPending(user)) return sendJson(res, 200, { ok: true });
+  user.emailTries = (user.emailTries || 0) + 1;
+  if (user.emailTries > 8) { user.emailHash = ""; saveRdb(); throw httpError(429, "Too many wrong tries. Ask for a new code."); }
+  const code = String(b.code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (!user.emailHash || !(user.emailExp > Date.now()) || !sameHash(sha256(user.emailSalt + code), user.emailHash)) {
+    saveRdb();
+    throw httpError(400, "That code isn't right, or it has expired. Ask for a new one.");
+  }
+  user.emailVerified = true; user.emailHash = ""; user.emailSalt = ""; user.emailExp = 0;
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
+async function recruitEmailResend(req, res, user) {
+  if (!emailPending(user)) return sendJson(res, 200, { ok: true });
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet.");
+  if (limited("rmailre:" + user.id, 5, 3600000)) throw httpError(429, "Too many codes. Please try again in an hour.");
+  issueEmailCode(user);
+  saveRdb();
+  sendJson(res, 200, { ok: true });
+}
+
 async function recruitRegister(req, res) {
   const ip = clientIp(req);
   if (limited("rreg:" + ip, 5, 3600000)) throw httpError(429, "Too many sign-ups from this connection. Please try again later.");
@@ -1042,6 +1079,7 @@ async function recruitRegister(req, res) {
   const hash = (await scrypt(password, salt, 64)).toString("hex");
   if (rdb.accounts.some(function (a) { return a.email === email; })) throw httpError(409, "That email already has an account. Try logging in.");
   const acct = { id: rid(), email: email, salt: salt, hash: hash, banned: false, created: Date.now() };
+  if (mailReady) { acct.needsEmail = true; acct.emailVerified = false; issueEmailCode(acct); }
   const code = await newRecovery(acct);
   rdb.accounts.push(acct);
   const cookie = startRecruitSession(acct.id);
@@ -1298,6 +1336,7 @@ function fullProfile(p, app) {
 
 // ----- Requests for access -----
 async function recruitApply(req, res, user) {
+  if (emailPending(user)) throw httpError(403, "Please confirm your email first. Check your inbox for the code.");
   if (limited("rapply:" + user.id, 6, 86400000)) throw httpError(429, "Too many tries today. Please try again tomorrow.");
   const existing = getApp(user);
   if (existing && existing.status !== "rejected") throw httpError(409, "You already have a request.");
@@ -1359,7 +1398,7 @@ async function recruitApply(req, res, user) {
 
 function recruitMe(res, user) {
   const app = getApp(user);
-  const out = { email: user.email, app: app ? myApp(app) : null };
+  const out = { email: user.email, needsEmail: emailPending(user), app: app ? myApp(app) : null };
   if (app && app.status === "approved") {
     if (app.role === "player") {
       const p = ensureProfile(app);
@@ -1885,6 +1924,8 @@ async function handleRecruit(req, res, url) {
 
   switch (route) {
     case "GET /recruit/me": return recruitMe(res, user);
+    case "POST /recruit/email-confirm": return recruitEmailConfirm(req, res, user);
+    case "POST /recruit/email-resend": return recruitEmailResend(req, res, user);
     case "POST /recruit/apply": return recruitApply(req, res, user);
     case "POST /recruit/profile": return saveProfile(req, res, user);
     case "GET /recruit/players": return searchPlayers(url, res, user);
