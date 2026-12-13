@@ -1432,7 +1432,8 @@ async function findTeamInSchedules(team, knownTeams) {
   }).slice(0, 16);
 
   var results = await Promise.allSettled(pool.map(function (t) {
-    return fetchScheduleJson(state.sport, t.id, false);
+    // Last/current season lists the most opponents, so use it to spot teams the team list is missing
+    return fetchScheduleJson(state.sport, t.id, false, guessCurrentSeason(state.sport));
   }));
 
   results.forEach(function (result) {
@@ -2724,13 +2725,21 @@ async function loadStandings(sport, force) {
   });
 
   // Read the schedules of the teams we already know (this also helps find the rest)
-  await Promise.allSettled(live.map(function (t) { return fetchScheduleJson(sport, t.id, force); }));
+  await Promise.allSettled(live.map(function (t) { return fetchScheduleJson(sport, t.id, force, guessCurrentSeason(sport)); }));
 
   var rows = await Promise.all(combined.map(async function (orig) {
     var row = { name: orig.name, conf: orig.conf, team: orig, ok: false, rec: null };
     try {
       var ready = await resolveTeam(orig);
-      var games = await loadSchedule(sport, ready.id, false);
+      // Ask for the season being played (or just finished) by name. Once the feed
+      // rolls over to next year's empty schedule, its default would show 0-0 for everyone.
+      var games;
+      try { games = await loadSchedule(sport, ready.id, force, guessCurrentSeason(sport)); }
+      catch (seasonError) { games = await loadSchedule(sport, ready.id, force); }
+      if (!games.some(function (g) { return g.status === "final"; })) {
+        // Nothing finished in that season (feed hiccup)? Fall back to whatever the feed treats as current
+        try { var alt = await loadSchedule(sport, ready.id, force); if (alt.some(function (g) { return g.status === "final"; })) games = alt; } catch (e2) {}
+      }
       row.rec = buildRecord(games, orig.conf);
       row.ok = true;
     } catch (error) {
@@ -2864,7 +2873,7 @@ function renderStandings() {
 
   $("standings-sections").innerHTML = html;
 
-  $("standings-status").textContent = d.okCount + " of " + d.total + " teams \u00B7 updated " +
+  $("standings-status").textContent = seasonLabel(state.sport, guessCurrentSeason(state.sport)) + " season \u00B7 " + d.okCount + " of " + d.total + " teams \u00B7 updated " +
     d.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
   var note = "Standings are calculated from game results, so they are not official league standings. " +
