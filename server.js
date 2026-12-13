@@ -1843,6 +1843,68 @@ function adminDirectory(res) {
   sendJson(res, 200, { players: players, coaches: coaches });
 }
 
+// ----- Owner portal: numbers, members, exports -----
+function ownerStats(res) {
+  const day = Date.now() - 86400000, week = Date.now() - 7 * 86400000;
+  const apps = rdb.apps;
+  let photos = 0;
+  try { photos = fs.readdirSync(RPHOTO_DIR).length; } catch (e) { photos = 0; }
+  const size = function (f) { try { return fs.statSync(path.join(DATA_DIR, f)).size; } catch (e) { return 0; } };
+  sendJson(res, 200, {
+    fan: {
+      members: db.users.length, newToday: db.users.filter(function (u) { return Date.parse(u.created) > day; }).length,
+      newWeek: db.users.filter(function (u) { return Date.parse(u.created) > week; }).length,
+      withEmail: db.users.filter(function (u) { return u.emailVerified; }).length,
+      banned: db.users.filter(function (u) { return u.banned; }).length,
+      messages: db.messages.length, reportedOpen: reportCounts ? Object.keys(reportCounts()).length : 0
+    },
+    recruiting: {
+      accounts: rdb.accounts.length, newWeek: rdb.accounts.filter(function (a) { return a.created > week; }).length,
+      pending: apps.filter(function (a) { return a.status === "pending"; }).length,
+      players: apps.filter(function (a) { return a.role === "player" && a.status === "approved"; }).length,
+      coaches: apps.filter(function (a) { return a.role === "coach" && a.status === "approved"; }).length,
+      coachesVerified: apps.filter(function (a) { return a.role === "coach" && a.schoolVerified; }).length,
+      minors: apps.filter(function (a) { return a.role === "player" && a.minor; }).length,
+      suspended: apps.filter(function (a) { return a.status === "suspended"; }).length,
+      conversations: rdb.threads.length, messages: rdb.messages.length, photos: photos,
+      openReports: rdb.reports.filter(function (r) { return !r.resolved; }).length
+    },
+    server: {
+      emailOn: !!mailReady, notifyTo: NOTIFY_TO ? maskEmail(NOTIFY_TO) : "",
+      customDataDir: !!process.env.DATA_DIR, dataDir: process.env.DATA_DIR || "(app folder)",
+      uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
+      time: Date.now()
+    }
+  });
+}
+
+function ownerMembers(url, res) {
+  const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
+  const list = db.users.filter(function (u) {
+    return !q || u.usernameLower.indexOf(q) !== -1 || String(u.email || u.pendingEmail || "").toLowerCase().indexOf(q) !== -1;
+  }).sort(function (a, b) { return Date.parse(b.created) - Date.parse(a.created); });
+  sendJson(res, 200, {
+    total: list.length,
+    members: list.slice(0, 100).map(function (u) {
+      return { username: u.username, email: u.email || u.pendingEmail || "", emailVerified: !!u.emailVerified, banned: !!u.banned, created: Date.parse(u.created) || 0, admin: isAdmin(u), favorites: (u.favorites || []).length };
+    })
+  });
+}
+
+function ownerEmails(res) {
+  const esc = function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; };
+  const rows = ["username,email,joined"].concat(db.users.filter(function (u) { return u.emailVerified && u.email; }).map(function (u) {
+    return [esc(u.username), esc(u.email), esc(String(u.created || "").slice(0, 10))].join(",");
+  }));
+  send(res, 200, "text/csv; charset=utf-8", rows.join("\n") + "\n", { "Content-Disposition": 'attachment; filename="fan-talk-emails.csv"', "Cache-Control": "no-store" });
+}
+
+function ownerBackup(res) {
+  const stamp = new Date().toISOString().slice(0, 10);
+  send(res, 200, "application/json; charset=utf-8", JSON.stringify({ made: new Date().toISOString(), fanTalk: db, recruiting: rdb }),
+    { "Content-Disposition": 'attachment; filename="hbcu-surge-backup-' + stamp + '.json"', "Cache-Control": "no-store" });
+}
+
 async function adminRecruitAction(req, res, action) {
   const b = await readJson(req);
   if (action === "dismiss-report") {
@@ -1913,6 +1975,10 @@ async function handleRecruit(req, res, url) {
   // Review pages are for site admins, who log in through Fan Talk
   if (url.pathname.indexOf("/recruit/admin/") === 0) {
     const admin = requireAdmin(requireUser(currentUser(req)));
+    if (route === "GET /recruit/admin/stats") return ownerStats(res);
+    if (route === "GET /recruit/admin/members") return ownerMembers(url, res);
+    if (route === "GET /recruit/admin/emails.csv") return ownerEmails(res);
+    if (route === "GET /recruit/admin/backup") return ownerBackup(res);
     if (route === "GET /recruit/admin/overview") return adminRecruit(res);
     if (route === "GET /recruit/admin/directory") return adminDirectory(res);
     if (route === "GET /recruit/admin/photo") return adminPhoto(url, res);
