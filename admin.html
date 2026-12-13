@@ -297,6 +297,14 @@ label.field input {
 .btn-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .site-footer a { color: var(--muted); }
 @media (max-width: 700px) { .admin-scroll { overflow-x: auto; } }
+.owner-tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0 0 1rem; }
+.owner-tabs button { background: var(--card2, #222); color: inherit; border: 1px solid var(--line, #444); border-radius: 999px; padding: 0.45rem 1rem; font: inherit; font-weight: 700; cursor: pointer; }
+.owner-tabs button.active { background: var(--accent, #c8102e); color: #fff; border-color: transparent; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.6rem; margin-bottom: 1rem; }
+.stat { border: 1px solid var(--line, #444); border-radius: 12px; padding: 0.7rem 0.8rem; }
+.stat b { display: block; font-size: 1.6rem; line-height: 1.1; }
+.stat span { font-size: 0.8rem; opacity: 0.75; }
+.stat.alert { border-color: #d98a00; }
 </style>
 </head>
 
@@ -317,17 +325,33 @@ label.field input {
 <main class="page">
 <div class="admin-wrap">
   <p id="admin-error" class="error" role="alert"></p>
-  <section class="card"><h2>Reported messages</h2>
+  <nav class="owner-tabs" id="owner-tabs" aria-label="Owner sections">
+    <button type="button" data-ot="ov" class="active">Overview</button>
+    <button type="button" data-ot="fan">Fan Talk</button>
+    <button type="button" data-ot="rec">Recruiting <span class="dot" id="ot-badge" hidden></span></button>
+    <button type="button" data-ot="site">Site &amp; backup</button>
+  </nav>
+  <section class="card" data-op="ov"><h2>Overview</h2><div id="ov-body"><p>Loading&hellip;</p></div></section>
+  <section class="card" data-op="site"><h2>Site health</h2><div id="site-body"></div></section>
+  <section class="card" data-op="site"><h2>Backups &amp; exports</h2>
+    <p class="muted">Download a copy of all Fan Talk and recruiting data (it includes password hashes and private details, so keep it somewhere safe and never put it on GitHub). Saved profile pictures are not in this file.</p>
+    <div class="btn-row"><a class="btn" href="/recruit/admin/backup" download>Download full backup</a>
+    <a class="btn btn-plain" href="/recruit/admin/emails.csv" download>Download Fan Talk emails (CSV)</a></div>
+    <p class="muted" style="margin-top:0.6rem">Only email people who agreed to hear from you. Confirmed emails are meant for sign-in and safety messages.</p></section>
+  <section class="card" data-op="fan"><h2>Members</h2>
+    <input id="mem-q" type="search" placeholder="Search by username or email" aria-label="Search members" style="width:100%;margin-bottom:0.6rem">
+    <div id="mem-body"></div></section>
+  <section class="card" data-op="fan"><h2>Reported messages</h2>
     <p class="muted" style="margin-bottom:0.6rem">A message with 3 reports is hidden automatically. "Keep" clears the reports and shows it again.</p>
     <div id="reported"></div></section>
-  <section class="card"><h2>Users</h2><div id="users"></div></section>
-  <section class="card"><h2>Recruiting: access requests</h2>
+  <section class="card" data-op="fan" hidden><h2>Users</h2><div id="users"></div></section>
+  <section class="card" data-op="rec"><h2>Recruiting: access requests</h2>
     <p class="muted" style="margin-bottom:0.6rem">Approve only people you have checked. <b>Coaches:</b> open the staff page link and confirm the person is listed at that school, and that the email ends in the school's .edu domain. <b>Players:</b> contact the reference. For players under 18, contact the parent or guardian before approving. Never approve someone you couldn't verify. These details are private: don't share them.</p>
     <p id="r-error" class="error" role="alert"></p>
     <div id="r-pending"></div></section>
-  <section class="card"><h2>Recruiting: reported conversations</h2><div id="r-reports"></div></section>
-  <section class="card"><h2>Recruiting: all accounts</h2><div id="r-people"></div></section>
-  <section class="card"><h2>Recruiting: browse profiles</h2>
+  <section class="card" data-op="rec"><h2>Recruiting: reported conversations</h2><div id="r-reports"></div></section>
+  <section class="card" data-op="rec"><h2>Recruiting: all accounts</h2><div id="r-people"></div></section>
+  <section class="card" data-op="rec"><h2>Recruiting: browse profiles</h2>
     <p>Read-only view of every player profile and coach account, including ones that are pending or hidden.</p>
     <div class="btn-row" style="margin-bottom:0.6rem">
       <button class="btn" id="dir-tab-players" type="button">Players</button>
@@ -528,6 +552,72 @@ $("dir-tab-players").addEventListener("click", function () { dirTab = "players";
 $("dir-tab-coaches").addEventListener("click", function () { dirTab = "coaches"; dirDraw(); });
 $("dir-search").addEventListener("input", dirDraw);
 dirLoad();
+
+/* ---------- Owner portal tabs, overview, members ---------- */
+(function () {
+  function showTab(t) {
+    document.querySelectorAll("[data-ot]").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-ot") === t); });
+    document.querySelectorAll("[data-op]").forEach(function (s) { if (s.tagName === "SECTION" && s.querySelector("#users")) { s.hidden = true; return; } s.hidden = s.getAttribute("data-op") !== t; });
+    try { sessionStorage.setItem("ownerTab", t); } catch (e) {}
+    if (t === "ov" || t === "site") ownerStats();
+    if (t === "fan") members();
+  }
+  document.getElementById("owner-tabs").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-ot]"); if (b) showTab(b.getAttribute("data-ot"));
+  });
+  function n(v) { return Number(v || 0).toLocaleString(); }
+  function stat(label, v, alert) { return '<div class="stat' + (alert ? " alert" : "") + '"><b>' + n(v) + "</b><span>" + esc(label) + "</span></div>"; }
+  function ownerStats() {
+    fetch("/recruit/admin/stats").then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) {
+      var f = d.fan, r = d.recruiting, s = d.server;
+      var todo = [];
+      if (r.pending) todo.push(r.pending + " recruiting request" + (r.pending === 1 ? "" : "s") + " waiting for approval");
+      if (r.openReports) todo.push(r.openReports + " reported recruiting conversation" + (r.openReports === 1 ? "" : "s"));
+      if (f.reportedOpen) todo.push(f.reportedOpen + " reported Fan Talk message" + (f.reportedOpen === 1 ? "" : "s"));
+      var badge = document.getElementById("ot-badge"); badge.hidden = !(r.pending + r.openReports); badge.textContent = r.pending + r.openReports;
+      document.getElementById("ov-body").innerHTML =
+        (todo.length ? '<div class="stat alert" style="margin-bottom:1rem"><b style="font-size:1rem">Needs you</b><ul style="margin:0.3rem 0 0 1rem">' + todo.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul></div>" : '<p class="rc-ok">&#10003; Nothing is waiting for you.</p>') +
+        "<h3>Fan Talk</h3><div class=\"stat-grid\">" + stat("Members", f.members) + stat("Joined today", f.newToday) + stat("Joined this week", f.newWeek) + stat("Confirmed emails", f.withEmail) + stat("Suspended", f.banned) + stat("Messages", f.messages) + "</div>" +
+        "<h3>Recruiting</h3><div class=\"stat-grid\">" + stat("Accounts", r.accounts) + stat("Waiting approval", r.pending, r.pending) + stat("Approved players", r.players) + stat("Approved coaches", r.coaches) + stat("Coaches with school email confirmed", r.coachesVerified) + stat("Players under 18", r.minors) + stat("Conversations", r.conversations) + stat("Profile pictures", r.photos) + stat("Open reports", r.openReports, r.openReports) + stat("Suspended", r.suspended) + "</div>";
+      document.getElementById("site-body").innerHTML =
+        '<table class="admin-table"><tbody>' +
+        "<tr><td>Email sending (Brevo)</td><td>" + (s.emailOn ? "&#10003; On" : "&#10007; Off. Sign-up emails and codes will not be sent.") + "</td></tr>" +
+        "<tr><td>New-request alerts go to</td><td>" + (s.notifyTo ? esc(s.notifyTo) : "Nobody yet. Set ADMIN_NOTIFY on Render.") + "</td></tr>" +
+        "<tr><td>Data folder</td><td>" + (s.customDataDir ? esc(s.dataDir) + " &#10003; (a persistent disk keeps it across redeploys)" : "App folder. On Render's free plan this is wiped on every redeploy. Add a disk and set DATA_DIR=/var/data.") + "</td></tr>" +
+        "<tr><td>Data size</td><td>Fan Talk " + n(s.fanFileKB) + " KB, recruiting " + n(s.recruitFileKB) + " KB</td></tr>" +
+        "<tr><td>Running for</td><td>" + n(s.uptimeHours) + " hours since last restart</td></tr></tbody></table>";
+    }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Log in on Fan Talk with an admin account.</p>"; });
+  }
+  var mt;
+  function members() {
+    var q = document.getElementById("mem-q").value;
+    fetch("/recruit/admin/members?q=" + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (d) {
+      document.getElementById("mem-body").innerHTML = '<p class="muted">' + n(d.total) + " found" + (d.total > 100 ? " (showing the newest 100, search to narrow)" : "") + "</p>" +
+        (d.members.length ? '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>Member</th><th>Email</th><th>Joined</th><th>Actions</th></tr></thead><tbody>' +
+        d.members.map(function (m) {
+          return "<tr><td>" + esc(m.username) + (m.admin ? " (admin)" : "") + (m.banned ? " <em>suspended</em>" : "") + "</td><td>" + (m.email ? esc(m.email) + (m.emailVerified ? "" : " (not confirmed)") : "<em>none</em>") + "</td><td>" + esc(new Date(m.created).toLocaleDateString()) + '</td><td><div class="btn-row">' +
+            (m.admin ? "" : (m.banned ? '<button class="btn btn-plain" data-mem="unban" data-u="' + esc(m.username) + '">Unsuspend</button>' : '<button class="btn btn-danger" data-mem="ban" data-u="' + esc(m.username) + '">Suspend</button>')) +
+            '<button class="btn btn-plain" data-mem="reset-password" data-u="' + esc(m.username) + '">Reset password</button></div></td></tr>';
+        }).join("") + "</tbody></table></div>" : "<p>No one matches.</p>");
+    });
+  }
+  document.getElementById("mem-q").addEventListener("input", function () { clearTimeout(mt); mt = setTimeout(members, 300); });
+  document.getElementById("mem-body").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-mem]"); if (!b) return;
+    var act = b.getAttribute("data-mem"), u = b.getAttribute("data-u");
+    if (act === "ban" && !window.confirm("Suspend " + u + "?")) return;
+    if (act === "reset-password" && !window.confirm("Make a temporary password for " + u + "? They will be signed out.")) return;
+    fetch("/fan/admin/" + act, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: u }) })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (r) {
+        if (!r.ok) { alert(r.d.error || "That didn't work."); return; }
+        if (r.d.temporaryPassword) window.prompt("Temporary password for " + u + " (give it to them privately):", r.d.temporaryPassword);
+        members();
+      });
+  });
+  var start = "ov"; try { start = sessionStorage.getItem("ownerTab") || "ov"; } catch (e) {}
+  showTab(start);
+})();
 </script>
 </body>
 </html>
