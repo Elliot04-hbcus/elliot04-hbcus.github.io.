@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+\<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -625,7 +625,7 @@ function timeAgo(ms) {
 
 /* ---------- Start ---------- */
 async function init() {
-  var t = await api("/fan/teams");
+  var t = await api("/api/teams");
   S.teams = (t.data && t.data.teams) || [];
   var r = await api("/recruit/me");
   if (r.status === 401) { S.me = null; show("v-login"); return; }
