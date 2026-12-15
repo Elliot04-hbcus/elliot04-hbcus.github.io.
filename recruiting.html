@@ -434,11 +434,11 @@ label.field small { font-weight: 400; color: var(--muted); }
 
     <form id="rr-form" novalidate hidden>
       <h3>Reset your password</h3>
-      <p class="muted">Type your email, then tap <strong>Email me a code</strong>. Or use the recovery code you were shown when you created your account.</p>
+      <p class="muted">Type your email, then tap <strong>Email me a code</strong>. We will send a code to that address. Enter it below with a new password.</p>
       <label class="field">Email<input id="rr-email" type="email" maxlength="120" autocomplete="email"></label>
       <p><button class="btn btn-plain" id="rr-send" type="button">Email me a code</button></p>
       <p class="rc-ok" id="rr-info" role="status"></p>
-      <label class="field">Emailed code or recovery code<input id="rr-code" maxlength="40" autocomplete="off"></label>
+      <label class="field">Emailed code<input id="rr-code" maxlength="40" autocomplete="off"></label>
       <label class="field">New password<input id="rr-pass" type="password" maxlength="100" autocomplete="new-password"></label>
       <label class="field">Confirm new password<input id="rr-pass2" type="password" maxlength="100" autocomplete="new-password"></label>
       <button class="btn btn-wide" type="submit">Reset password</button>
@@ -458,14 +458,6 @@ label.field small { font-weight: 400; color: var(--muted); }
     </form>
     <p class="rc-ok" id="em-info" role="status"></p>
     <p class="error" id="em-err" role="alert"></p>
-  </section>
-
-  <!-- Recovery code (shown once) -->
-  <section class="card rc-narrow" id="v-code" hidden>
-    <h2>Save your recovery code</h2>
-    <p>If you forget your password, this code is the only way to get back in, because we don't send emails yet. It is shown <strong>once</strong>. Screenshot it or write it down somewhere safe.</p>
-    <div class="recovery"><code id="rc-code"></code></div>
-    <p><button class="btn btn-plain" id="rc-copy" type="button">Copy code</button> <button class="btn" id="rc-done" type="button">I saved it</button></p>
   </section>
 
   <!-- Choose a role / request access -->
@@ -617,7 +609,7 @@ var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport
 var STAGE_NAMES = { watch: "Watching", interested: "Interested", contacted: "Contacted", visit: "Visit planned", offered: "Offered" };
 
 function show(id) {
-  ["loading", "v-login", "v-code", "v-email", "v-apply", "v-status", "v-main"].forEach(function (x) { $(x).hidden = x !== id; });
+  ["loading", "v-login", "v-email", "v-apply", "v-status", "v-main"].forEach(function (x) { $(x).hidden = x !== id; });
   $("rc-bar").hidden = !(S.me && S.me.email && ["v-email", "v-apply", "v-status", "v-main"].indexOf(id) !== -1);
   if (S.me && S.me.email) $("rc-who").textContent = "Signed in as " + S.me.email + ".";
   window.scrollTo(0, 0);
@@ -1301,18 +1293,6 @@ $("em-resend").addEventListener("click", async function () {
   if (r.ok) $("em-info").textContent = "A new code is on its way.";
   else $("em-err").textContent = r.data.error || "Could not send the code.";
 });
-function showCode(code) {
-  $("rc-code").textContent = code;
-  $("rc-copy").textContent = "Copy code";
-  show("v-code");
-}
-$("rc-copy").addEventListener("click", function () {
-  var code = $("rc-code").textContent;
-  var note = function (t) { $("rc-copy").textContent = t; };
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(function () { note("Copied!"); }, function () { note("Copy it by hand"); });
-  else note("Copy it by hand");
-});
-$("rc-done").addEventListener("click", function () { $("rc-code").textContent = ""; init(); });
 
 $("rl-form").addEventListener("submit", async function (e) {
   e.preventDefault();
@@ -1329,7 +1309,7 @@ $("rs-form").addEventListener("submit", async function (e) {
   var r = await api("/recruit/register", { email: $("rs-email").value, password: $("rs-pass").value, ageOk: $("rs-age").checked });
   if (!r.ok) { $("rs-err").textContent = r.data.error || "Could not create the account."; return; }
   $("rs-pass").value = ""; $("rs-pass2").value = "";
-  showCode(r.data.recoveryCode);
+  init();
 });
 $("rr-send").addEventListener("click", async function () {
   $("rr-err").textContent = ""; $("rr-info").textContent = "";
@@ -1344,7 +1324,7 @@ $("rr-form").addEventListener("submit", async function (e) {
   var r = await api("/recruit/recover", { email: $("rr-email").value, recoveryCode: $("rr-code").value, newPassword: $("rr-pass").value });
   if (!r.ok) { $("rr-err").textContent = r.data.error || "Could not reset the password."; return; }
   $("rr-pass").value = ""; $("rr-pass2").value = ""; $("rr-code").value = "";
-  showCode(r.data.recoveryCode);
+  init();
 });
 
 async function doLogout() {
