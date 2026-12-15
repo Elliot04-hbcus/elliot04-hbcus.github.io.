@@ -1355,7 +1355,7 @@ function summaryOf(p, app) {
     photo: photoUrl(p, false), hasVideo: highlightsOf(p).length > 0,
     id: p.id, name: app.fullName, sport: p.sport, position: p.position, gradYear: p.gradYear,
     height: p.height, weight: p.weight, hsSchool: p.hsSchool, city: p.city, state: p.state, gpa: p.gpa,
-    status: p.status, minor: !!app.minor, level: app.level, allowMessages: !!p.allowMessages,
+    status: p.status, minor: !!app.minor, level: app.level || "highschool", eligLeft: app.eligLeft || 0, credits: app.credits === undefined ? null : app.credits, allowMessages: !!p.allowMessages,
     complete: completeness(p), updated: p.updated
   };
 }
@@ -1406,7 +1406,12 @@ async function recruitApply(req, res, user) {
     const age = ageFrom(body.birthDate);
     app.minor = age.age < 18;
     app.birthYear = age.year;
-    app.level = body.level === "transfer" ? "transfer" : "highschool";
+    app.level = body.level === "transfer" ? "transfer" : body.level === "juco" ? "juco" : "highschool";
+    if (app.level !== "highschool") {
+      app.eligLeft = num(body.eligLeft, 1, 4, "Years of eligibility left", 0);
+      if (app.eligLeft === null) throw httpError(400, "Please choose how many years of eligibility you have left.");
+      app.credits = num(body.credits, 0, 200, "Credit hours", 0);
+    }
     if (!SPORTS[body.sport]) throw httpError(400, "Please choose your sport.");
     app.sport = body.sport;
     app.gradYear = num(body.gradYear, 2026, 2032, "Class year", 0);
@@ -1548,7 +1553,7 @@ function searchCore(url, res, app) {
   const q = url.searchParams;
   const sport = q.get("sport") || "", year = q.get("year") || "", pos = q.get("pos") || "";
   const state = (q.get("state") || "").toUpperCase(), status = q.get("status") || "", level = q.get("level") || "";
-  const minGpa = parseFloat(q.get("minGpa") || ""), text = (q.get("q") || "").toLowerCase().trim();
+  const minElig = parseInt(q.get("minElig") || "", 10), minGpa = parseFloat(q.get("minGpa") || ""), text = (q.get("q") || "").toLowerCase().trim();
   const minHt = parseInt(q.get("minHt") || "", 10), maxHt = parseInt(q.get("maxHt") || "", 10);
   const minWt = parseInt(q.get("minWt") || "", 10), maxWt = parseInt(q.get("maxWt") || "", 10);
   const wantVideo = q.get("video") === "1", wantMsg = q.get("msg") === "1";
@@ -1564,7 +1569,8 @@ function searchCore(url, res, app) {
     if (pos && p.position !== pos && p.position2 !== pos) return false;
     if (state && p.state !== state) return false;
     if (status && p.status !== status) return false;
-    if (level && r.a.level !== level) return false;
+    if (level && (r.a.level || "highschool") !== level) return false;
+    if (isFinite(minElig) && ((r.a.level || "highschool") === "highschool" || (r.a.eligLeft || 0) < minElig)) return false;
     if (isFinite(minGpa) && (p.gpa === null || p.gpa < minGpa)) return false;
     if (isFinite(minHt) && (!p.height || p.height < minHt)) return false;
     if (isFinite(maxHt) && (!p.height || p.height > maxHt)) return false;
@@ -1986,7 +1992,7 @@ function adminDirectory(res) {
       const p = rdb.profiles.find(function (x) { return x.userId === a.userId; }) || null;
       players.push({
         id: a.id, status: a.status, username: uname(a), fullName: a.fullName, minor: !!a.minor, birthYear: a.birthYear,
-        level: a.level, sport: a.sport, gradYear: a.gradYear, hsSchool: a.hsSchool, city: a.city, state: a.state,
+        level: a.level, eligLeft: a.eligLeft, credits: a.credits, sport: a.sport, gradYear: a.gradYear, hsSchool: a.hsSchool, city: a.city, state: a.state,
         guardian: a.guardian || null, created: a.created,
         profile: p ? {
           active: !!p.active, allowMessages: !!p.allowMessages, position: p.position, position2: p.position2,
