@@ -376,7 +376,7 @@ $("theme-btn").addEventListener("click", function () {
   applyTheme(next);
 });
 applyTheme(themeMode());
-fetch("/fan/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (d) {
+fetch("/api/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (d) {
   Array.prototype.forEach.call(document.querySelectorAll("[data-contact]"), function (el) { el.textContent = d.contact || "the site owner"; });
 }).catch(function () {});
 </script>
