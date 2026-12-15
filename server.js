@@ -1026,7 +1026,7 @@ async function fanEmailRemove(req, res, user) {
 async function fanForgot(req, res) {
   const ip = clientIp(req);
   if (limited("ffg:" + ip, 5, 3600000)) throw httpError(429, "Too many requests. Please try again in an hour.");
-  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet. Use your recovery code instead.");
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet, so passwords can't be reset by email right now. Please contact the site owner.");
   const b = await readJson(req);
   const id = String(b.username || "").trim().toLowerCase();
   if (!id || limited("ffg-e:" + id, 3, 3600000)) return sendJson(res, 200, { ok: true });
@@ -1076,13 +1076,6 @@ function cleanPassword(v) {
   const p = String(v || "");
   if (p.length < 8 || p.length > 100) throw httpError(400, "Passwords must be 8 to 100 characters.");
   return p;
-}
-
-async function newRecovery(acct) {
-  const code = makeRecoveryCode();
-  acct.recSalt = crypto.randomBytes(16).toString("hex");
-  acct.recHash = (await scrypt(code.replace(/-/g, ""), acct.recSalt, 64)).toString("hex");
-  return code;
 }
 
 // Confirm-your-email code for new recruiting accounts (only when email is set up)
@@ -1135,11 +1128,10 @@ async function recruitRegister(req, res) {
   if (rdb.accounts.some(function (a) { return a.email === email; })) throw httpError(409, "That email already has an account. Try logging in.");
   const acct = { id: rid(), email: email, salt: salt, hash: hash, banned: false, created: Date.now() };
   if (mailReady) { acct.needsEmail = true; acct.emailVerified = false; issueEmailCode(acct); }
-  const code = await newRecovery(acct);
   rdb.accounts.push(acct);
   const cookie = startRecruitSession(acct.id);
   saveRdb();
-  sendJson(res, 200, { ok: true, recoveryCode: code }, { "Set-Cookie": cookie });
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": cookie });
 }
 
 async function recruitLogin(req, res) {
@@ -1178,10 +1170,9 @@ async function recruitRecover(req, res) {
   const password = cleanPassword(b.newPassword);
   if (limited("rrec-e:" + email, 10, 900000)) throw httpError(429, "Too many attempts for this account. Please wait 15 minutes.");
   const acct = rdb.accounts.find(function (a) { return a.email === email; });
-  const attempt = await scrypt(code, acct && acct.recSalt ? acct.recSalt : "00000000000000000000000000000000", 64);
-  let ok = acct && acct.recHash && crypto.timingSafeEqual(attempt, Buffer.from(acct.recHash, "hex"));
-  // ...or the short code that was emailed (good for 30 minutes)
-  if (!ok && acct && acct.resetHash && acct.resetExp > Date.now()) {
+  // the short code that was emailed (good for 30 minutes)
+  let ok = false;
+  if (acct && acct.resetHash && acct.resetExp > Date.now()) {
     const tryHash = sha256(acct.resetSalt + code);
     ok = tryHash.length === acct.resetHash.length && crypto.timingSafeEqual(Buffer.from(tryHash), Buffer.from(acct.resetHash));
   }
@@ -1190,18 +1181,17 @@ async function recruitRecover(req, res) {
   acct.resetHash = ""; acct.resetSalt = ""; acct.resetExp = 0;
   acct.salt = crypto.randomBytes(16).toString("hex");
   acct.hash = (await scrypt(password, acct.salt, 64)).toString("hex");
-  const fresh = await newRecovery(acct);
   rdb.sessions = rdb.sessions.filter(function (s) { return s.accountId !== acct.id; });
   const cookie = startRecruitSession(acct.id);
   saveRdb();
-  sendJson(res, 200, { ok: true, recoveryCode: fresh }, { "Set-Cookie": cookie });
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": cookie });
 }
 
 // "Email me a code" for a forgotten password. Always answers the same way, so it can't be used to find out who has an account.
 async function recruitForgot(req, res) {
   const ip = clientIp(req);
   if (limited("rfg:" + ip, 5, 3600000)) throw httpError(429, "Too many requests. Please try again in an hour.");
-  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet. Use your recovery code instead.");
+  if (!mailReady) throw httpError(503, "Email isn't set up on this site yet, so passwords can't be reset by email right now. Please contact the site owner.");
   const b = await readJson(req);
   const email = String(b.email || "").trim().toLowerCase();
   const generic = { ok: true };
@@ -1217,7 +1207,7 @@ async function recruitForgot(req, res) {
     acct.resetExp = Date.now() + 30 * 60000;
     saveRdb();
     await sendMail(acct.email, "Your HBCU Surge reset code",
-      "Your code to reset your Recruiting password is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on the Recruiting page where it asks for a recovery code.\n\nIf you didn't ask for this, you can ignore this email. Your password has not changed." + emailFooter());
+      "Your code to reset your Recruiting password is:\n\n    " + code + "\n\nIt works for 30 minutes. Enter it on the Recruiting page where it asks for the emailed code.\n\nIf you didn't ask for this, you can ignore this email. Your password has not changed." + emailFooter());
   }
   sendJson(res, 200, generic);
 }
