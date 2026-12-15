@@ -570,9 +570,9 @@ th { background: var(--thead); color: #fff; font-size: 0.8rem; text-transform: u
 
   <div class="header-right">
     <nav class="sport-tabs" aria-label="Choose a sport">
-      <button class="tab active" data-sport="football">Football</button>
-      <button class="tab" data-sport="basketball">MBB</button>
+      <button class="tab active" data-sport="basketball">MBB</button>
       <button class="tab" data-sport="wbb">WBB</button>
+      <button class="tab" data-sport="football">Football</button>
     </nav>
     <button id="theme-btn" class="theme-btn" aria-label="Change theme" title="Change theme">&#9680;</button>
   </div>
@@ -2042,7 +2042,7 @@ function calcTotals(labels, rows) {
 /* ---------- 6. SCORES PAGE ---------- */
 var state = {
   view: "home",             // "home", "scores", "teams" or "standings"
-  sport: "football",
+  sport: "basketball",
   conf: "ALL",
   weekStart: startOfWeek(new Date()),
   games: [],
