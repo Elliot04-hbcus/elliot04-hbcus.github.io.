@@ -6,6 +6,7 @@
 //  Optional settings (environment variables):
 //    PORT, DATA_DIR            where to listen / where fan-data.json and recruit-data.json are kept
 //    ADMIN_USERS               usernames that can open /admin (comma list)
+//    ADMIN_PIN                 a PIN (6+ digits) asked before /admin shows anything
 //    CONTACT_EMAIL             shown on the rules and privacy pages
 //    TRUST_PROXY=1             set when a host's proxy is in front (Render, Railway...)
 //    ALLOW_LINKS=1             allow links in chat
@@ -28,6 +29,44 @@ const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DATA_FILE = path.join(DATA_DIR, "fan-data.json");
 // Fan Talk (public chat) is closed unless FAN_TALK=on. The accounts behind it stay,
 // because site staff still sign in with one to reach /admin.
+// Optional PIN in front of the whole admin area. Without it /admin only needs a staff sign-in.
+const ADMIN_PIN = String(process.env.ADMIN_PIN || "");
+const PIN_HOURS = 12;
+function pinSig(expires) {
+  return crypto.createHmac("sha256", "admin-gate|" + ADMIN_PIN).update(String(expires)).digest("hex");
+}
+function pinOk(req) {
+  if (!ADMIN_PIN) return true;
+  const c = String(getCookie(req, "apin") || "");
+  const dot = c.indexOf(".");
+  if (dot < 1) return false;
+  const expires = Number(c.slice(0, dot));
+  if (!(expires > Date.now())) return false;
+  const want = pinSig(expires), got = c.slice(dot + 1);
+  return got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
+async function handlePin(req, res) {
+  if (!sameOrigin(req)) throw httpError(403, "Blocked request.");
+  const ip = clientIp(req);
+  if (limited("pin:" + ip, 5, 900000) || limited("pin-all", 40, 3600000)) {
+    throw httpError(429, "Too many tries. Wait 15 minutes.");
+  }
+  const body = await readJson(req, 200);
+  const a = crypto.createHash("sha256").update(String(body.pin || "")).digest();
+  const b = crypto.createHash("sha256").update(ADMIN_PIN).digest();
+  if (!ADMIN_PIN || !crypto.timingSafeEqual(a, b)) throw httpError(401, "Wrong PIN.");
+  const expires = Date.now() + PIN_HOURS * 3600000;
+  sendJson(res, 200, { ok: true }, { "Set-Cookie": "apin=" + expires + "." + pinSig(expires) +
+    "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + PIN_HOURS * 3600 + (TRUST_PROXY ? "; Secure" : "") });
+}
+const PIN_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>HBCU Surge</title>' +
+  '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0b0d;color:#f2f2f2;font-family:system-ui,sans-serif}form{width:min(18rem,86vw);text-align:center}' +
+  'input{width:100%;box-sizing:border-box;padding:0.8rem;border-radius:8px;border:1px solid #444;background:#121214;color:inherit;font:inherit;font-size:1.3rem;text-align:center;letter-spacing:0.3em}' +
+  'button{margin-top:0.8rem;width:100%;padding:0.8rem;border:0;border-radius:8px;background:#d4463c;color:#fff;font:inherit;font-weight:800;cursor:pointer}#e{color:#ff8a80;min-height:1.3em;margin-top:0.6rem;font-size:0.9rem}</style></head>' +
+  '<body><form id="f"><input id="p" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN" autofocus><button type="submit">Enter</button><div id="e" role="alert"></div></form>' +
+  '<script>document.getElementById("f").addEventListener("submit",async function(ev){ev.preventDefault();var e=document.getElementById("e");e.textContent="";' +
+  'try{var r=await fetch("/admin/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:document.getElementById("p").value})});' +
+  'var d=await r.json().catch(function(){return{}});if(!r.ok){e.textContent=d.error||"No.";document.getElementById("p").value="";return;}location.href="/staff";}catch(x){e.textContent="Could not reach the site.";}});</script></body></html>';
 const FAN_TALK_ON = process.env.FAN_TALK === "on";
 const ADMIN_USERS = (process.env.ADMIN_USERS || "").split(",")
   .map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean);
@@ -1886,7 +1925,7 @@ function ownerStats(res) {
     server: {
       emailOn: !!mailReady, notifyTo: NOTIFY_TO ? maskEmail(NOTIFY_TO) : "",
       customDataDir: !!process.env.DATA_DIR, dataDir: process.env.DATA_DIR || "(app folder)",
-      uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
+      pinOn: !!process.env.ADMIN_PIN, uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
       time: Date.now()
     }
   });
@@ -2151,6 +2190,12 @@ const server = http.createServer(async function (req, res) {
     const url = new URL(req.url, "http://localhost");
     const pathname = url.pathname;
 
+    // Admin PIN
+    if (pathname === "/admin/pin" && req.method === "POST") { await handlePin(req, res); return; }
+    if ((pathname.indexOf("/fan/admin/") === 0 || pathname.indexOf("/recruit/admin/") === 0) && !pinOk(req)) {
+      throw httpError(404, "Not found.");
+    }
+
     // Fan Talk
     if (pathname.startsWith("/fan/")) {
       await handleFan(req, res, url);
@@ -2221,7 +2266,12 @@ const server = http.createServer(async function (req, res) {
       return;
     }
     if (pathname === "/staff" || pathname === "/staff.html") {
+      if (!pinOk(req)) { send(res, 200, "text/html; charset=utf-8", PIN_PAGE); return; }
       servePage(res, "staff.html");
+      return;
+    }
+    if ((pathname === "/admin" || pathname === "/admin.html") && !pinOk(req)) {
+      send(res, 200, "text/html; charset=utf-8", PIN_PAGE);
       return;
     }
 
@@ -2252,4 +2302,5 @@ server.listen(PORT, function () {
   console.log("Fan Talk at   http://localhost:" + PORT + "/fan-talk");
   console.log("Recruiting at http://localhost:" + PORT + "/recruiting");
   if (ADMIN_USERS.length === 0) console.log("Tip: set ADMIN_USERS=yourusername to use /admin");
+  if (!ADMIN_PIN) console.log("Tip: set ADMIN_PIN=123456 (your own number) to hide /admin behind a PIN");
 });
