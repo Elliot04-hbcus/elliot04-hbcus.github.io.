@@ -390,6 +390,16 @@ label.field small { font-weight: 400; color: var(--muted); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .rc-badge.lv-juco { background: #16253d; color: #8db8f5; } :root:not([data-theme="light"]) .rc-badge.lv-transfer { background: #35230f; color: #f2b36b; } }
 :root[data-theme="dark"] .rc-badge.lv-juco { background: #16253d; color: #8db8f5; }
 :root[data-theme="dark"] .rc-badge.lv-transfer { background: #35230f; color: #f2b36b; }
+
+/* mobile polish for coaches */
+#mf-main > summary { font-weight: 700; padding: 0.55rem 0; cursor: pointer; }
+@media (max-width: 700px) {
+  .plist .pitem { padding: 0.7rem; }
+  .prof .btn-row .btn, .btn-row .btn { flex: 1 1 auto; text-align: center; }
+  .prof-body .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  input, select, textarea { font-size: 16px; } /* stops iPhone zooming in on tap */
+  .btn, .rc-tabs button { min-height: 44px; }
+}
 </style>
 </head>
 
@@ -1074,15 +1084,18 @@ function renderFind() {
   var posSet = {};
   (f.sport ? [f.sport] : app.sports).forEach(function (s) { POSITIONS[s].forEach(function (p) { posSet[p] = 1; }); });
   var pos = '<option value="">Any</option>' + Object.keys(posSet).map(function (p) { return '<option' + (f.pos === p ? " selected" : "") + ">" + p + "</option>"; }).join("");
+  var nActive = [f.sport, f.year, f.pos, f.state, f.status, f.minGpa].filter(Boolean).length;
+  nActive = nActive ? " (" + nActive + " on)" : "";
   $("m-panel").innerHTML = '<form class="card" id="ff"><h2>Find players</h2>' +
     '<div class="rc-note">You only see players who turned their profile on and who play a sport you recruit for. Follow NCAA, NAIA and school contact rules. Never ask a player to move the conversation off this site.</div>' +
-    '<div class="filters"><label class="field">Sport<select id="f-sport">' + sports + "</select></label>" +
+    '<label class="field">Name or school<input id="f-q" value="' + esc(f.q) + '" placeholder="Search players"></label>' +
+    '<details class="more-filters" id="mf-main"' + (S.fOpen || window.innerWidth > 700 ? " open" : "") + '><summary>Filters' + nActive + '</summary><div class="filters"><label class="field">Sport<select id="f-sport">' + sports + "</select></label>" +
     '<label class="field">Class<select id="f-year">' + yrs + "</select></label>" +
     '<label class="field">Position<select id="f-pos">' + pos + "</select></label>" +
     '<label class="field">State<input id="f-state" maxlength="2" value="' + esc(f.state) + '" placeholder="MS"></label>' +
     '<label class="field">Status<select id="f-status"><option value="">Any</option><option value="open"' + (f.status === "open" ? " selected" : "") + '>Open to offers</option><option value="committed"' + (f.status === "committed" ? " selected" : "") + '>Committed</option><option value="signed"' + (f.status === "signed" ? " selected" : "") + '>Signed</option></select></label>' +
     '<label class="field">Min GPA<input id="f-gpa" inputmode="decimal" value="' + esc(f.minGpa) + '"></label>' +
-    '<label class="field">Name or school<input id="f-q" value="' + esc(f.q) + '"></label></div>' +
+    '</div></details>' +
     '<details class="more-filters"' + (f.level || f.minElig || f.minHt || f.maxHt || f.minWt || f.maxWt || f.video || f.msg ? " open" : "") + '><summary>More filters</summary><div class="filters">' +
     '<label class="field">Level<select id="f-level"><option value="">Any</option><option value="highschool"' + (f.level === "highschool" ? " selected" : "") + '>High school</option><option value="juco"' + (f.level === "juco" ? " selected" : "") + '>Junior college (JUCO)</option><option value="transfer"' + (f.level === "transfer" ? " selected" : "") + '>Transfer portal</option></select></label>' +
     '<label class="field">Eligibility left<select id="f-elig"><option value="">Any</option><option value="1"' + (f.minElig === "1" ? " selected" : "") + '>1+ years</option><option value="2"' + (f.minElig === "2" ? " selected" : "") + '>2+ years</option><option value="3"' + (f.minElig === "3" ? " selected" : "") + '>3+ years</option></select></label>' +
@@ -1093,6 +1106,7 @@ function renderFind() {
     '<label class="check"><input type="checkbox" id="f-video"' + (f.video ? " checked" : "") + '><span>Has a highlight video</span></label>' +
     '<label class="check"><input type="checkbox" id="f-msg"' + (f.msg ? " checked" : "") + '><span>Accepting messages</span></label></details>' +
     '<div class="rc-row" style="align-items:end"><label class="field">Sort by<select id="f-sort">' + sortOpts(f.sort) + '</select></label><button class="btn" type="submit">Search</button></div></form><div id="results" style="margin-top:1rem"></div>';
+  $("mf-main").addEventListener("toggle", function () { S.fOpen = $("mf-main").open; });
   $("f-sport").addEventListener("change", function () { S.filters.sport = $("f-sport").value; S.filters.pos = ""; renderFind(); });
   $("ff").addEventListener("submit", function (event) {
     event.preventDefault();
