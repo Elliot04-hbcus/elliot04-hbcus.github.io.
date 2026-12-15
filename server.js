@@ -1546,6 +1546,15 @@ const BOARD_STAGES = ["watch", "interested", "contacted", "visit", "offered"];
 function searchPlayers(url, res, user) {
   const app = requireApproved(user, "coach");
   if (limited("rsearch:" + user.id, 150, 3600000)) throw httpError(429, "Too many searches. Please wait a bit.");
+  return searchCore(url, res, app);
+}
+
+// The owner sees exactly what a coach who recruits every sport sees
+function adminRecruits(url, res) {
+  return searchCore(url, res, { sports: ["football", "mbb", "wbb"], board: [], boardMeta: {}, adminView: true });
+}
+
+function searchCore(url, res, app) {
   const q = url.searchParams;
   const sport = q.get("sport") || "", year = q.get("year") || "", pos = q.get("pos") || "";
   const state = (q.get("state") || "").toUpperCase(), status = q.get("status") || "", level = q.get("level") || "";
@@ -1589,6 +1598,7 @@ function searchPlayers(url, res, user) {
   const out = rows.slice(offset, offset + SEARCH_PAGE).map(function (r) {
     const s = summaryOf(r.p, r.a);
     s.onBoard = (app.board || []).indexOf(r.p.id) !== -1;
+    if (app.adminView) { s.appId = r.a.id; s.hasPhoto = !!r.p.photoExt; }
     return s;
   });
   sendJson(res, 200, { players: out, total: rows.length, offset: offset, pageSize: SEARCH_PAGE, board: app.board || [], sports: app.sports });
@@ -2009,13 +2019,6 @@ function ownerStats(res) {
   try { photos = fs.readdirSync(RPHOTO_DIR).length; } catch (e) { photos = 0; }
   const size = function (f) { try { return fs.statSync(path.join(DATA_DIR, f)).size; } catch (e) { return 0; } };
   sendJson(res, 200, {
-    fan: {
-      members: db.users.length, newToday: db.users.filter(function (u) { return Date.parse(u.created) > day; }).length,
-      newWeek: db.users.filter(function (u) { return Date.parse(u.created) > week; }).length,
-      withEmail: db.users.filter(function (u) { return u.emailVerified; }).length,
-      banned: db.users.filter(function (u) { return u.banned; }).length,
-      messages: db.messages.length, reportedOpen: reportCounts ? Object.keys(reportCounts()).length : 0
-    },
     recruiting: {
       accounts: rdb.accounts.length, newWeek: rdb.accounts.filter(function (a) { return a.created > week; }).length,
       pending: apps.filter(function (a) { return a.status === "pending"; }).length,
@@ -2030,41 +2033,32 @@ function ownerStats(res) {
     server: {
       emailOn: !!mailReady, notifyTo: NOTIFY_TO ? maskEmail(NOTIFY_TO) : "",
       customDataDir: !!process.env.DATA_DIR, dataDir: process.env.DATA_DIR || "(app folder)",
-      uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
+      uptimeHours: Math.round(process.uptime() / 360) / 10, recruitFileKB: Math.round(size("recruit-data.json") / 1024),
       time: Date.now()
     }
   });
 }
 
-function ownerMembers(url, res) {
-  const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
-  const list = db.users.filter(function (u) {
-    return !q || u.usernameLower.indexOf(q) !== -1 || String(u.email || u.pendingEmail || "").toLowerCase().indexOf(q) !== -1;
-  }).sort(function (a, b) { return Date.parse(b.created) - Date.parse(a.created); });
-  sendJson(res, 200, {
-    total: list.length,
-    members: list.slice(0, 100).map(function (u) {
-      return { username: u.username, email: u.email || u.pendingEmail || "", emailVerified: !!u.emailVerified, banned: !!u.banned, created: Date.parse(u.created) || 0, admin: isAdmin(u), favorites: (u.favorites || []).length };
-    })
-  });
-}
-
-function ownerEmails(res) {
-  const esc = function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; };
-  const rows = ["username,email,joined"].concat(db.users.filter(function (u) { return u.emailVerified && u.email; }).map(function (u) {
-    return [esc(u.username), esc(u.email), esc(String(u.created || "").slice(0, 10))].join(",");
-  }));
-  send(res, 200, "text/csv; charset=utf-8", rows.join("\n") + "\n", { "Content-Disposition": 'attachment; filename="fan-talk-emails.csv"', "Cache-Control": "no-store" });
-}
-
 function ownerBackup(res) {
   const stamp = new Date().toISOString().slice(0, 10);
-  send(res, 200, "application/json; charset=utf-8", JSON.stringify({ made: new Date().toISOString(), fanTalk: db, recruiting: rdb }),
+  send(res, 200, "application/json; charset=utf-8", JSON.stringify({ made: new Date().toISOString(), recruiting: rdb }),
     { "Content-Disposition": 'attachment; filename="hbcu-surge-backup-' + stamp + '.json"', "Cache-Control": "no-store" });
 }
 
 async function adminRecruitAction(req, res, action) {
   const b = await readJson(req);
+  if (action === "reset") {
+    // Wipes every recruiting account, request, profile, picture, conversation and report. Cannot be undone.
+    if (b.confirm !== "RESET") throw httpError(400, "Type RESET to confirm.");
+    rdb.accounts = []; rdb.sessions = []; rdb.apps = []; rdb.profiles = []; rdb.threads = []; rdb.messages = []; rdb.reports = []; rdb.adminLog = [];
+    try {
+      fs.readdirSync(RPHOTO_DIR).forEach(function (f) { try { fs.unlinkSync(path.join(RPHOTO_DIR, f)); } catch (e) {} });
+    } catch (e) {}
+    // Old Fan Talk data goes too
+    db.users = []; db.sessions = []; db.messages = []; db.reports = []; db.nextMessageId = 1;
+    saveRdb(); saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
   if (action === "dismiss-report") {
     const r = rdb.reports.find(function (x) { return x.id === b.id; });
     if (!r) throw httpError(404, "Report not found.");
@@ -2134,8 +2128,7 @@ async function handleRecruit(req, res, url) {
   if (url.pathname.indexOf("/recruit/admin/") === 0) {
     requireAdmin(null, req);
     if (route === "GET /recruit/admin/stats") return ownerStats(res);
-    if (route === "GET /recruit/admin/members") return ownerMembers(url, res);
-    if (route === "GET /recruit/admin/emails.csv") return ownerEmails(res);
+    if (route === "GET /recruit/admin/recruits") return adminRecruits(url, res);
     if (route === "GET /recruit/admin/backup") return ownerBackup(res);
     if (route === "GET /recruit/admin/overview") return adminRecruit(res);
     if (route === "GET /recruit/admin/directory") return adminDirectory(res);
@@ -2301,14 +2294,21 @@ const server = http.createServer(async function (req, res) {
 
     // Admin PIN
     if (pathname === "/admin/pin" && req.method === "POST") { await handlePin(req, res); return; }
-    if (pathname.indexOf("/fan/admin/") === 0 || pathname.indexOf("/recruit/admin/") === 0) {
+    if (pathname.indexOf("/recruit/admin/") === 0) {
       if (!ADMIN_PIN || !pinOk(req)) throw httpError(404, "Not found.");
       req.pinAdmin = true;
     }
 
-    // Fan Talk
+    // Fan Talk has been removed from the site
     if (pathname.startsWith("/fan/")) {
-      await handleFan(req, res, url);
+      throw httpError(404, "Not found.");
+    }
+    if (pathname === "/api/teams" && req.method === "GET") {
+      sendJson(res, 200, { teams: TEAMS, maxFavorites: MAX_FAVORITES, maxLength: MAX_MESSAGE_LENGTH });
+      return;
+    }
+    if (pathname === "/api/config" && req.method === "GET") {
+      sendJson(res, 200, { contact: CONTACT_EMAIL });
       return;
     }
 
@@ -2370,7 +2370,6 @@ const server = http.createServer(async function (req, res) {
     }
 
     if (pathname === "/fan-talk" || pathname === "/fan-talk.html") {
-      if (FAN_TALK_ON) { servePage(res, "fan-talk.html"); return; }
       res.writeHead(302, { Location: "/" });
       res.end();
       return;
