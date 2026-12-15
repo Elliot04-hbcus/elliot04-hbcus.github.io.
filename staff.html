@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Staff sign in | HBCU Surge</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0b0b0d; color: #f2f2f2; }
+  main { max-width: 26rem; margin: 12vh auto 0; padding: 0 1rem; }
+  .box { background: #1a1a1d; border-radius: 14px; padding: 1.4rem; }
+  h1 { margin: 0 0 0.3rem; font-size: 1.4rem; }
+  p { color: #aaa; margin: 0 0 1rem; font-size: 0.9rem; }
+  label { display: block; font-weight: 700; font-size: 0.85rem; margin: 0.8rem 0 0.25rem; }
+  input { width: 100%; box-sizing: border-box; padding: 0.7rem; border-radius: 8px; border: 1px solid #444; background: #121214; color: inherit; font: inherit; }
+  button { margin-top: 1rem; width: 100%; padding: 0.8rem; border: 0; border-radius: 8px; background: #d4463c; color: #fff; font: inherit; font-weight: 800; cursor: pointer; text-transform: uppercase; }
+  .err { color: #ff8a80; min-height: 1.2em; margin-top: 0.6rem; font-size: 0.9rem; }
+  a { color: #ff8a80; }
+</style>
+</head>
+<body>
+<main>
+  <div class="box">
+    <h1>Staff sign in</h1>
+    <p>For the site owner and moderators only.</p>
+    <form id="f">
+      <label for="u">Username</label>
+      <input id="u" autocomplete="username" autocapitalize="off" required>
+      <label for="p">Password</label>
+      <input id="p" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <div class="err" id="e" role="alert"></div>
+    </form>
+    <p style="margin:0.8rem 0 0"><a href="/">Back to the site</a></p>
+  </div>
+</main>
+<script>
+document.getElementById("f").addEventListener("submit", async function (ev) {
+  ev.preventDefault();
+  var e = document.getElementById("e"); e.textContent = "";
+  try {
+    var r = await fetch("/fan/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value }) });
+    var d = await r.json().catch(function () { return {}; });
+    if (!r.ok) { e.textContent = d.error || "That didn't work."; return; }
+    window.location.href = "/admin";
+  } catch (x) { e.textContent = "Could not reach the site."; }
+});
+</script>
+</body>
+</html>
