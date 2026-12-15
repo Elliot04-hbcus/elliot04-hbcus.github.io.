@@ -66,7 +66,7 @@ const PIN_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><me
   '<body><form id="f"><input id="p" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN" autofocus><button type="submit">Enter</button><div id="e" role="alert"></div></form>' +
   '<script>document.getElementById("f").addEventListener("submit",async function(ev){ev.preventDefault();var e=document.getElementById("e");e.textContent="";' +
   'try{var r=await fetch("/admin/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin:document.getElementById("p").value})});' +
-  'var d=await r.json().catch(function(){return{}});if(!r.ok){e.textContent=d.error||"No.";document.getElementById("p").value="";return;}location.href="/staff";}catch(x){e.textContent="Could not reach the site.";}});</script></body></html>';
+  'var d=await r.json().catch(function(){return{}});if(!r.ok){e.textContent=d.error||"No.";document.getElementById("p").value="";return;}location.href="/admin";}catch(x){e.textContent="Could not reach the site.";}});</script></body></html>';
 const FAN_TALK_ON = process.env.FAN_TALK === "on";
 const ADMIN_USERS = (process.env.ADMIN_USERS || "").split(",")
   .map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean);
@@ -336,7 +336,10 @@ function publicUser(user) {
   };
 }
 
-function requireAdmin(user) {
+function requireAdmin(user, req) {
+  // The admin PIN is the only way in: pages and tools are open only to a browser that entered it
+  if (req && req.pinAdmin) return user || { username: "owner" };
+  if (ADMIN_PIN) throw httpError(404, "Not found.");
   if (!user) throw httpError(401, "Please log in.");
   if (!isAdmin(user)) throw httpError(403, "Admins only.");
   return user;
@@ -371,9 +374,7 @@ async function signup(req, res, ip) {
   const username = String(body.username || "").trim();
   const password = String(body.password || "");
 
-  if (!FAN_TALK_ON && ADMIN_USERS.indexOf(username.toLowerCase()) === -1) {
-    throw httpError(403, "Sign-ups are closed.");
-  }
+  if (!FAN_TALK_ON) throw httpError(403, "Sign-ups are closed.");
   if (body.ageOk !== true) {
     throw httpError(400, "Please confirm that you are 13 or older and agree to the chat rules.");
   }
@@ -762,12 +763,12 @@ async function handleFan(req, res, url) {
     case "POST /fan/unblock":
       return blockUser(req, res, requireUser(user), false);
     case "GET /fan/admin/overview":
-      requireAdmin(user);
+      requireAdmin(user, req);
       return adminOverview(res);
   }
 
   if (req.method === "POST" && url.pathname.indexOf("/fan/admin/") === 0) {
-    requireAdmin(user);
+    requireAdmin(user, req);
     return adminAction(req, res, url.pathname.slice("/fan/admin/".length));
   }
 
@@ -1052,6 +1053,7 @@ function currentRecruitUser(req) {
   const s = rdb.sessions.find(function (x) { return x.tokenHash === hash && x.expires > Date.now(); });
   if (!s) return null;
   const a = rdb.accounts.find(function (x) { return x.id === s.accountId; }) || null;
+  if (a && !a.banned && (!a.lastSeen || Date.now() - a.lastSeen > 600000)) { a.lastSeen = Date.now(); saveRdb(); }
   return a && !a.banned ? a : null;
 }
 
@@ -1859,6 +1861,109 @@ function adminRecruit(res) {
   });
 }
 
+// ----- Admin: every person, their conversations, and a live activity feed -----
+function nameOfUser(userId) {
+  const a = rdb.apps.find(function (x) { return x.userId === userId; });
+  return a ? a.fullName : accountEmail(userId);
+}
+
+function logAdmin(action, target) {
+  rdb.adminLog = rdb.adminLog || [];
+  rdb.adminLog.push({ time: Date.now(), action: action, target: String(target).slice(0, 80) });
+  if (rdb.adminLog.length > 300) rdb.adminLog = rdb.adminLog.slice(-300);
+  saveRdb();
+}
+
+function adminPeople(url, res) {
+  const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
+  const role = url.searchParams.get("role") || "";
+  const rows = rdb.apps.filter(function (a) {
+    if (role && a.role !== role) return false;
+    if (!q) return true;
+    return [a.fullName, accountEmail(a.userId), teamOf(a), a.hsSchool, a.city, a.state, a.sport].join(" ").toLowerCase().indexOf(q) !== -1;
+  }).map(function (a) {
+    const acct = rdb.accounts.find(function (x) { return x.id === a.userId; }) || {};
+    return { id: a.id, role: a.role, status: a.status, name: a.fullName, email: acct.email || "", minor: !!a.minor,
+      where: a.role === "coach" ? teamOf(a) : [a.hsSchool, a.city, a.state].filter(Boolean).join(", "),
+      verified: !!a.schoolVerified, created: a.created, lastSeen: acct.lastSeen || 0 };
+  }).sort(function (x, y) { return (y.lastSeen || y.created) - (x.lastSeen || x.created); });
+  sendJson(res, 200, { total: rows.length, people: rows.slice(0, 200) });
+}
+
+function adminPerson(url, res) {
+  const a = appById(url.searchParams.get("id"));
+  if (!a) throw httpError(404, "Person not found.");
+  logAdmin("opened profile", a.fullName + " (" + a.role + ")");
+  const acct = rdb.accounts.find(function (x) { return x.id === a.userId; }) || {};
+  const app = JSON.parse(JSON.stringify(a));
+  delete app.userId;
+  const p = rdb.profiles.find(function (x) { return x.userId === a.userId; }) || null;
+  const mine = rdb.threads.filter(function (t) { return t.coachId === a.userId || t.playerId === a.userId; });
+  const threads = mine.map(function (t) {
+    const otherId = t.coachId === a.userId ? t.playerId : t.coachId;
+    const msgs = rdb.messages.filter(function (m) { return m.threadId === t.id; });
+    return { id: t.id, with: nameOfUser(otherId), blocked: !!t.blocked, count: msgs.length, started: t.created, last: t.last };
+  }).sort(function (x, y) { return y.last - x.last; });
+  const out = {
+    app: app, teamName: teamOf(a),
+    account: { email: acct.email || "", created: acct.created || 0, lastSeen: acct.lastSeen || 0, banned: !!acct.banned, emailVerified: acct.needsEmail ? !!acct.emailVerified : true },
+    threads: threads,
+    reports: rdb.reports.filter(function (r) { return mine.some(function (t) { return t.id === r.threadId; }); })
+      .map(function (r) { return { id: r.id, threadId: r.threadId, reason: r.reason, time: r.time, resolved: !!r.resolved }; })
+  };
+  if (p) {
+    out.profile = Object.assign({ profileId: p.id, active: !!p.active, allowMessages: !!p.allowMessages, hasPhoto: !!p.photoExt, showPhoto: !!p.showPhoto,
+      complete: completeness(p), updated: p.updated, highlights: highlightsOf(p) }, {
+      position: p.position, position2: p.position2, height: p.height, weight: p.weight, club: p.club, gpa: p.gpa, sat: p.sat, act: p.act,
+      major: p.major, measurables: p.measurables || {}, stats: p.stats || [], bio: p.bio, committedTo: p.committedTo, offers: p.offers || [] });
+    out.viewedBy = (p.views || []).slice(-50).reverse().map(function (v) { return { school: teamNameById(v.teamId), time: v.time }; });
+  }
+  if (a.role === "coach") {
+    const meta = a.boardMeta || {};
+    out.board = (a.board || []).map(function (pid) {
+      const bp = rdb.profiles.find(function (x) { return x.id === pid; });
+      const pa = bp && rdb.apps.find(function (x) { return x.userId === bp.userId; });
+      return { name: pa ? pa.fullName : "(removed)", stage: (meta[pid] || {}).stage || "", note: (meta[pid] || {}).note || "" };
+    });
+  }
+  sendJson(res, 200, out);
+}
+
+function teamNameById(teamId) {
+  return teamName(teamId) || String(teamId || "");
+}
+
+function adminThread(url, res) {
+  const t = rdb.threads.find(function (x) { return x.id === url.searchParams.get("id"); });
+  if (!t) throw httpError(404, "Conversation not found.");
+  const coach = rdb.apps.find(function (a) { return a.userId === t.coachId; });
+  const player = rdb.apps.find(function (a) { return a.userId === t.playerId; });
+  logAdmin("read conversation", (coach ? coach.fullName : "?") + " and " + (player ? player.fullName : "?"));
+  sendJson(res, 200, {
+    id: t.id, blocked: !!t.blocked, coach: coach ? { id: coach.id, name: coach.fullName, team: teamOf(coach) } : null,
+    player: player ? { id: player.id, name: player.fullName, minor: !!player.minor } : null,
+    messages: rdb.messages.filter(function (m) { return m.threadId === t.id; }).map(function (m) { return { from: m.from, text: m.text, time: m.time }; })
+  });
+}
+
+function adminActivity(res) {
+  const ev = [];
+  const appOf = function (uid) { return rdb.apps.find(function (a) { return a.userId === uid; }); };
+  rdb.accounts.forEach(function (a) { ev.push({ time: a.created, kind: "account", text: "New account created" }); });
+  rdb.apps.forEach(function (a) { ev.push({ time: a.created, kind: "request", id: a.id, text: (a.role === "coach" ? "Coach" : "Player") + " request: " + a.fullName }); });
+  rdb.profiles.forEach(function (p) {
+    const a = appOf(p.userId);
+    if (p.updated && a) ev.push({ time: p.updated, kind: "profile", id: a.id, text: "Profile updated: " + a.fullName });
+  });
+  rdb.threads.forEach(function (t) {
+    const last = rdb.messages.filter(function (m) { return m.threadId === t.id; }).slice(-1)[0];
+    if (last) ev.push({ time: last.time, kind: "message", id: t.id, text: nameOfUser(last.from === "coach" ? t.coachId : t.playerId) + " messaged " + nameOfUser(last.from === "coach" ? t.playerId : t.coachId) });
+  });
+  rdb.reports.forEach(function (r) { ev.push({ time: r.time, kind: "report", id: r.threadId, text: "Conversation reported" + (r.resolved ? " (handled)" : "") }); });
+  ev.sort(function (x, y) { return y.time - x.time; });
+  sendJson(res, 200, { events: ev.slice(0, 80), adminLog: (rdb.adminLog || []).slice(-40).reverse() });
+}
+
 // Read-only list of every player profile and coach account (admins only)
 function adminPhoto(url, res) {
   const p = rdb.profiles.find(function (x) { return x.id === url.searchParams.get("id"); });
@@ -1925,7 +2030,7 @@ function ownerStats(res) {
     server: {
       emailOn: !!mailReady, notifyTo: NOTIFY_TO ? maskEmail(NOTIFY_TO) : "",
       customDataDir: !!process.env.DATA_DIR, dataDir: process.env.DATA_DIR || "(app folder)",
-      pinOn: !!process.env.ADMIN_PIN, uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
+      uptimeHours: Math.round(process.uptime() / 360) / 10, fanFileKB: Math.round(size("fan-data.json") / 1024), recruitFileKB: Math.round(size("recruit-data.json") / 1024),
       time: Date.now()
     }
   });
@@ -2027,13 +2132,17 @@ async function handleRecruit(req, res, url) {
 
   // Review pages are for site admins, who log in through Fan Talk
   if (url.pathname.indexOf("/recruit/admin/") === 0) {
-    const admin = requireAdmin(requireUser(currentUser(req)));
+    requireAdmin(null, req);
     if (route === "GET /recruit/admin/stats") return ownerStats(res);
     if (route === "GET /recruit/admin/members") return ownerMembers(url, res);
     if (route === "GET /recruit/admin/emails.csv") return ownerEmails(res);
     if (route === "GET /recruit/admin/backup") return ownerBackup(res);
     if (route === "GET /recruit/admin/overview") return adminRecruit(res);
     if (route === "GET /recruit/admin/directory") return adminDirectory(res);
+    if (route === "GET /recruit/admin/people") return adminPeople(url, res);
+    if (route === "GET /recruit/admin/person") return adminPerson(url, res);
+    if (route === "GET /recruit/admin/thread") return adminThread(url, res);
+    if (route === "GET /recruit/admin/activity") return adminActivity(res);
     if (route === "GET /recruit/admin/photo") return adminPhoto(url, res);
     if (req.method === "POST") return adminRecruitAction(req, res, url.pathname.slice("/recruit/admin/".length));
     throw httpError(404, "Not found.");
@@ -2192,8 +2301,9 @@ const server = http.createServer(async function (req, res) {
 
     // Admin PIN
     if (pathname === "/admin/pin" && req.method === "POST") { await handlePin(req, res); return; }
-    if ((pathname.indexOf("/fan/admin/") === 0 || pathname.indexOf("/recruit/admin/") === 0) && !pinOk(req)) {
-      throw httpError(404, "Not found.");
+    if (pathname.indexOf("/fan/admin/") === 0 || pathname.indexOf("/recruit/admin/") === 0) {
+      if (!ADMIN_PIN || !pinOk(req)) throw httpError(404, "Not found.");
+      req.pinAdmin = true;
     }
 
     // Fan Talk
@@ -2266,13 +2376,16 @@ const server = http.createServer(async function (req, res) {
       return;
     }
     if (pathname === "/staff" || pathname === "/staff.html") {
-      if (!pinOk(req)) { send(res, 200, "text/html; charset=utf-8", PIN_PAGE); return; }
-      servePage(res, "staff.html");
+      res.writeHead(302, { Location: "/admin" });
+      res.end();
       return;
     }
-    if ((pathname === "/admin" || pathname === "/admin.html") && !pinOk(req)) {
-      send(res, 200, "text/html; charset=utf-8", PIN_PAGE);
-      return;
+    if (pathname === "/admin" || pathname === "/admin.html") {
+      if (!ADMIN_PIN) {
+        send(res, 200, "text/html; charset=utf-8", "<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>HBCU Surge</title><body style='font-family:system-ui;background:#0b0b0d;color:#ddd;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:1rem'><p>The admin area is turned off.<br>The site owner can turn it on by setting ADMIN_PIN on the server.</p>");
+        return;
+      }
+      if (!pinOk(req)) { send(res, 200, "text/html; charset=utf-8", PIN_PAGE); return; }
     }
 
     const EXTRA_PAGES = {
@@ -2301,6 +2414,5 @@ server.listen(PORT, function () {
   console.log("Site running at http://localhost:" + PORT);
   console.log("Fan Talk at   http://localhost:" + PORT + "/fan-talk");
   console.log("Recruiting at http://localhost:" + PORT + "/recruiting");
-  if (ADMIN_USERS.length === 0) console.log("Tip: set ADMIN_USERS=yourusername to use /admin");
-  if (!ADMIN_PIN) console.log("Tip: set ADMIN_PIN=123456 (your own number) to hide /admin behind a PIN");
+  if (!ADMIN_PIN) console.log("The admin area is OFF. Set ADMIN_PIN=123456 (your own number) to turn it on.");
 });
