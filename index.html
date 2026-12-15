@@ -2055,7 +2055,7 @@ var scoresLoaded = false;   // has the Scores page loaded yet?
 var scoresSport = "";
 var scoresRequest = 0;      // used to ignore outdated responses
 
-// ----- Favorite teams (saved on this device; merged in from a Fan Talk account when you sign in) -----
+// ----- Favorite teams (saved on this device) -----
 var FAV_KEY = "hs-favs";
 var favorites = { names: [], aliases: [] };
 
@@ -2133,32 +2133,6 @@ function updateFollowButton() {
   var on = isFavoriteName(tv.team.name);
   button.setAttribute("aria-pressed", on ? "true" : "false");
   button.innerHTML = on ? "&#9733; Following" : "&#9734; Follow";
-}
-
-// Favorites picked in a Fan Talk account are added to this device's list once
-async function loadFavorites() {
-  if (!USE_SERVER) return;           // accounts only exist on your helper server
-  var merged = false;
-  try { merged = localStorage.getItem("hs-favs-merged") === "1"; } catch (e) {}
-  if (merged) return;
-  try {
-    var me = await fetchJson("/fan/me");
-    if (!me.user) return;            // not signed in yet: try again next visit
-    try { localStorage.setItem("hs-favs-merged", "1"); } catch (e) {}
-    if (!me.user.favorites || me.user.favorites.length === 0) return;
-
-    var teamList = await fetchJson("/fan/teams");
-    var names = me.user.favorites.map(function (id) {
-      var found = (teamList.teams || []).find(function (t) { return t.id === id; });
-      return found ? found.name : "";
-    }).filter(Boolean);
-
-    setFavoriteNames(favorites.names.concat(names));
-    saveFavorites();
-    refreshFavoriteViews();
-  } catch (error) {
-    // No helper server: just skip
-  }
 }
 
 // ----- Live updates (today's games only) -----
@@ -4009,7 +3983,6 @@ setupSwipe();
 setupPullToRefresh();
 updateStickyOffsets();
 setFavoriteNames(readSavedFavorites());
-loadFavorites();
 
 // Refresh today's games every 45 seconds while the page is open and visible
 setInterval(function () {
