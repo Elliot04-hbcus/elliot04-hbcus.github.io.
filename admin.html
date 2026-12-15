@@ -316,7 +316,7 @@ label.field input {
     <nav class="view-tabs">
       <a class="pill" href="/">Scores</a>
       <a class="pill" href="/#teams">Teams</a>
-      <a class="pill" href="/#standings">Standings</a>      <a class="pill" href="/fan-talk">Fan Talk</a>
+      <a class="pill" href="/#standings">Standings</a>
     </nav>
     <button id="theme-btn" class="theme-btn" aria-label="Change theme" title="Change theme">&#9680;</button>
   </div>
@@ -378,10 +378,6 @@ label.field input {
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
     <span>Standings</span>
   </a>
-  <a href="/fan-talk">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
-    <span>Fan Talk</span>
-  </a>
 </nav>
 
 <script>
@@ -411,7 +407,7 @@ function post(path, body) {
 }
 function load() {
   fetch("/fan/admin/overview").then(function (r) {
-    if (r.status === 401 || r.status === 403) throw new Error("Log in on Fan Talk with an account listed in ADMIN_USERS, then come back to this page.");
+    if (r.status === 401 || r.status === 403) throw new Error("Sign in at /staff with an account listed in ADMIN_USERS, then come back to this page.");
     if (!r.ok) throw new Error("Could not load the moderator data.");
     return r.json();
   }).then(function (d) {
@@ -491,7 +487,7 @@ function rload() {
       }).join("") + "</tbody></table></div>";
   }).catch(function () {
     $("r-pending").innerHTML = ""; $("r-reports").innerHTML = ""; $("r-people").innerHTML = "";
-    $("r-error").textContent = "Recruiting moderator data could not be loaded. Log in on Fan Talk with a moderator account.";
+    $("r-error").textContent = "Recruiting moderator data could not be loaded. Sign in at /staff with a moderator account.";
   });
 }
 document.addEventListener("click", function (event) {
@@ -541,7 +537,7 @@ function dirDraw() {
 }
 function dirLoad() {
   fetch("/recruit/admin/directory").then(function (r) { if (!r.ok) throw new Error(""); return r.json(); }).then(function (d) { dirData = d; dirDraw(); })
-    .catch(function () { $("dir-list").innerHTML = "<p>Could not load. Log in on Fan Talk with an admin account.</p>"; });
+    .catch(function () { $("dir-list").innerHTML = "<p>Could not load. Sign in at /staff with an admin account.</p>"; });
 }
 $("dir-list").addEventListener("click", function (event) {
   var b = event.target.closest("[data-rmphoto]");
@@ -586,7 +582,7 @@ dirLoad();
         "<tr><td>Data folder</td><td>" + (s.customDataDir ? esc(s.dataDir) + " &#10003; (a persistent disk keeps it across redeploys)" : "App folder. On Render's free plan this is wiped on every redeploy. Add a disk and set DATA_DIR=/var/data.") + "</td></tr>" +
         "<tr><td>Data size</td><td>Fan Talk " + n(s.fanFileKB) + " KB, recruiting " + n(s.recruitFileKB) + " KB</td></tr>" +
         "<tr><td>Running for</td><td>" + n(s.uptimeHours) + " hours since last restart</td></tr></tbody></table>";
-    }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Log in on Fan Talk with an admin account.</p>"; });
+    }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Sign in at /staff with an admin account.</p>"; });
   }
   var mt;
   function members() {
