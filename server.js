@@ -26,6 +26,9 @@ const scrypt = util.promisify(crypto.scrypt);
 const PORT = parseInt(process.env.PORT || "3000", 10);
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DATA_FILE = path.join(DATA_DIR, "fan-data.json");
+// Fan Talk (public chat) is closed unless FAN_TALK=on. The accounts behind it stay,
+// because site staff still sign in with one to reach /admin.
+const FAN_TALK_ON = process.env.FAN_TALK === "on";
 const ADMIN_USERS = (process.env.ADMIN_USERS || "").split(",")
   .map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean);
 const CONTACT_EMAIL = process.env.CONTACT_EMAIL || "";
@@ -329,6 +332,9 @@ async function signup(req, res, ip) {
   const username = String(body.username || "").trim();
   const password = String(body.password || "");
 
+  if (!FAN_TALK_ON && ADMIN_USERS.indexOf(username.toLowerCase()) === -1) {
+    throw httpError(403, "Sign-ups are closed.");
+  }
   if (body.ageOk !== true) {
     throw httpError(400, "Please confirm that you are 13 or older and agree to the chat rules.");
   }
@@ -670,6 +676,14 @@ async function handleFan(req, res, url) {
 
   const user = currentUser(req);
   const route = req.method + " " + url.pathname;
+
+  if (!FAN_TALK_ON) {
+    // Only staff sign-in, password recovery and the admin tools keep working
+    const STAFF_OK = ["GET /fan/me", "POST /fan/login", "POST /fan/logout", "POST /fan/recover", "GET /fan/config", "POST /fan/signup"];
+    if (STAFF_OK.indexOf(route) === -1 && url.pathname.indexOf("/fan/admin/") !== 0) {
+      throw httpError(404, "Fan Talk is closed.");
+    }
+  }
 
   switch (route) {
     case "GET /fan/teams":
@@ -2194,14 +2208,20 @@ const server = http.createServer(async function (req, res) {
     }
     if (pathname === "/" || pathname === "/index.html") {
       servePage(res, "index.html", function (html) {
-        if (html.indexOf("/fan-talk") !== -1) return html;
+        if (!FAN_TALK_ON || html.indexOf("/fan-talk") !== -1) return html;
         return html.replace(TEAMS_BUTTON, function () { return TEAMS_BUTTON + FAN_LINK; });
       });
       return;
     }
 
     if (pathname === "/fan-talk" || pathname === "/fan-talk.html") {
-      servePage(res, "fan-talk.html");
+      if (FAN_TALK_ON) { servePage(res, "fan-talk.html"); return; }
+      res.writeHead(302, { Location: "/" });
+      res.end();
+      return;
+    }
+    if (pathname === "/staff" || pathname === "/staff.html") {
+      servePage(res, "staff.html");
       return;
     }
 
