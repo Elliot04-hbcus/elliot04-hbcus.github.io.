@@ -383,6 +383,13 @@ label.field small { font-weight: 400; color: var(--muted); }
 .pw-wrap input { padding-right: 64px; box-sizing: border-box; width: 100%; }
 .pw-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: none; border: 0; color: var(--muted); font: inherit; font-size: .85rem; font-weight: 600; cursor: pointer; padding: 6px 8px; border-radius: 6px; }
 .pw-toggle:hover, .pw-toggle:focus-visible { color: inherit; text-decoration: underline; }
+
+/* level badges */
+.rc-badge.lv-juco { background: #e3edfb; color: #1b4f9c; }
+.rc-badge.lv-transfer { background: #fdeedd; color: #a85a08; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .rc-badge.lv-juco { background: #16253d; color: #8db8f5; } :root:not([data-theme="light"]) .rc-badge.lv-transfer { background: #35230f; color: #f2b36b; } }
+:root[data-theme="dark"] .rc-badge.lv-juco { background: #16253d; color: #8db8f5; }
+:root[data-theme="dark"] .rc-badge.lv-transfer { background: #35230f; color: #f2b36b; }
 </style>
 </head>
 
@@ -475,11 +482,15 @@ label.field small { font-weight: 400; color: var(--muted); }
         <label class="field">Full name<input id="p-name" maxlength="60" autocomplete="name"></label>
         <div class="rc-form-grid">
           <label class="field">Date of birth<input id="p-dob" type="date" autocomplete="bday"></label>
-          <label class="field">Level<select id="p-level"><option value="highschool">High school</option><option value="transfer">Transfer / JUCO / college</option></select></label>
+          <label class="field">Level<select id="p-level"><option value="highschool">High school</option><option value="juco">Junior college (JUCO)</option><option value="transfer">Transfer portal</option></select></label>
           <label class="field">Sport<select id="p-sport"><option value="football">Football</option><option value="mbb">Men's basketball</option><option value="wbb">Women's basketball</option></select></label>
           <label class="field">Class year<select id="p-year"></select></label>
         </div>
-        <label class="field">Current school<input id="p-school" maxlength="80"></label>
+        <label class="field"><span id="p-school-lbl">Current high school</span><input id="p-school" maxlength="80"></label>
+        <div class="rc-form-grid" id="p-extra" hidden>
+          <label class="field">Years of eligibility left<select id="p-elig"><option value="1">1 year</option><option value="2" selected>2 years</option><option value="3">3 years</option><option value="4">4 years</option></select></label>
+          <label class="field">Credit hours <small>(optional)</small><input id="p-credits" inputmode="numeric" maxlength="3"></label>
+        </div>
         <div class="rc-form-grid">
           <label class="field">City<input id="p-city" maxlength="50"></label>
           <label class="field">State (2 letters)<input id="p-state" maxlength="2" autocapitalize="characters"></label>
@@ -605,7 +616,7 @@ var POSITIONS = {
 };
 var MEAS_LABELS = { forty: "40-yard dash (sec)", vertical: "Vertical (in)", bench: "Bench (lbs)", squat: "Squat (lbs)", wingspan: "Wingspan (in)", sprint: "3/4 court sprint (sec)" };
 
-var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport: "", year: "", pos: "", state: "", status: "", minGpa: "", q: "", level: "", minHt: "", maxHt: "", minWt: "", maxWt: "", video: "", msg: "", sort: "updated" }, offset: 0, boardStage: "" };
+var S = { me: null, teams: [], tab: "", timer: null, convo: "", filters: { sport: "", year: "", pos: "", state: "", status: "", minGpa: "", q: "", level: "", minElig: "", minHt: "", maxHt: "", minWt: "", maxWt: "", video: "", msg: "", sort: "updated" }, offset: 0, boardStage: "" };
 var STAGE_NAMES = { watch: "Watching", interested: "Interested", contacted: "Contacted", visit: "Visit planned", offered: "Offered" };
 
 function show(id) {
@@ -651,6 +662,7 @@ function buildApply() {
   var y = "";
   for (var i = 2026; i <= 2032; i++) y += '<option value="' + i + '">' + i + "</option>";
   $("p-year").innerHTML = y;
+  $("p-level").addEventListener("change", checkLevel); checkLevel();
   var opts = "";
   ["SWAC", "MEAC"].forEach(function (conf) {
     opts += '<optgroup label="' + conf + '">' + S.teams.filter(function (t) { return t.conf === conf; })
@@ -677,6 +689,11 @@ function ageNow(dob) {
   if (now.getMonth() + 1 < +m[2] || (now.getMonth() + 1 === +m[2] && now.getDate() < +m[3])) age--;
   return age;
 }
+function checkLevel() {
+  var lv = $("p-level").value, hs = lv === "highschool";
+  $("p-extra").hidden = hs;
+  $("p-school-lbl").textContent = hs ? "Current high school" : lv === "juco" ? "Your junior college" : "The school you are leaving (or play for now)";
+}
 function checkGuardian() {
   var age = ageNow($("p-dob").value);
   $("guardian-box").hidden = !(age !== null && age < 18);
@@ -685,7 +702,7 @@ async function submitPlayer(event) {
   event.preventDefault();
   $("p-error").textContent = "";
   var body = {
-    role: "player", fullName: $("p-name").value, birthDate: $("p-dob").value, level: $("p-level").value,
+    role: "player", fullName: $("p-name").value, birthDate: $("p-dob").value, level: $("p-level").value, eligLeft: $("p-elig").value, credits: $("p-credits").value,
     sport: $("p-sport").value, gradYear: $("p-year").value, hsSchool: $("p-school").value, city: $("p-city").value,
     state: $("p-state").value, refName: $("p-ref-name").value, refContact: $("p-ref-contact").value,
     agree: $("p-agree").checked
@@ -829,7 +846,8 @@ function profileHtml(p, forCoach) {
   if (p.position) tiles.push(["Position", p.position + (p.position2 ? " / " + p.position2 : "")]);
   if (p.height) tiles.push(["Height", fmtHeight(p.height)]);
   if (p.weight) tiles.push(["Weight", p.weight + " lbs"]);
-  tiles.push(["Class", p.gradYear]);
+  if (p.level && p.level !== "highschool") { if (p.eligLeft) tiles.push(["Eligibility left", p.eligLeft + (p.eligLeft > 1 ? " years" : " year")]); if (p.credits !== null && p.credits !== undefined) tiles.push(["Credit hours", p.credits]); }
+  else tiles.push(["Class", p.gradYear]);
   if (p.gpa !== null && p.gpa !== undefined && p.gpa !== "") tiles.push(["GPA", Number(p.gpa).toFixed(2)]);
   if (p.sat) tiles.push(["SAT", p.sat]);
   if (p.act) tiles.push(["ACT", p.act]);
@@ -853,8 +871,8 @@ function profileHtml(p, forCoach) {
     : '<div class="avatar" aria-hidden="true">' + esc(initials(p.name)) + "</div>";
   return '<article class="card prof"><div class="prof-hero">' + avatar + "<div>" +
     "<h2>" + esc(p.name) + "</h2>" +
-    '<div class="prof-sub">' + esc(SPORT_NAMES[p.sport]) + " · Class of " + esc(p.gradYear) + " · " + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + "</div>" +
-    '<div class="prof-badges"><span class="rc-badge ' + (p.status === "open" ? "good" : "warn") + '">' + esc(status) + "</span>" +
+    '<div class="prof-sub">' + esc(SPORT_NAMES[p.sport]) + " · " + esc(classOrElig(p)) + " · " + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + "</div>" +
+    '<div class="prof-badges">' + (p.level && p.level !== "highschool" ? '<span class="rc-badge lv-' + p.level + '">' + (p.level === "juco" ? "Junior college" : "Transfer portal") + "</span>" : "") + '<span class="rc-badge ' + (p.status === "open" ? "good" : "warn") + '">' + esc(status) + "</span>" +
     (forCoach && p.minor ? '<span class="rc-badge warn">Under 18</span>' : "") + '<span class="rc-badge">Approved by HBCU Surge</span></div></div></div>' +
     '<div class="prof-body"><div class="tiles">' + tiles.map(function (t) { return '<div class="tile"><b>' + esc(t[1]) + "</b><span>" + esc(t[0]) + "</span></div>"; }).join("") + "</div>" +
     (p.club ? "<h3>Club / AAU team</h3><p>" + esc(p.club) + "</p>" : "") +
@@ -1065,8 +1083,9 @@ function renderFind() {
     '<label class="field">Status<select id="f-status"><option value="">Any</option><option value="open"' + (f.status === "open" ? " selected" : "") + '>Open to offers</option><option value="committed"' + (f.status === "committed" ? " selected" : "") + '>Committed</option><option value="signed"' + (f.status === "signed" ? " selected" : "") + '>Signed</option></select></label>' +
     '<label class="field">Min GPA<input id="f-gpa" inputmode="decimal" value="' + esc(f.minGpa) + '"></label>' +
     '<label class="field">Name or school<input id="f-q" value="' + esc(f.q) + '"></label></div>' +
-    '<details class="more-filters"' + (f.level || f.minHt || f.maxHt || f.minWt || f.maxWt || f.video || f.msg ? " open" : "") + '><summary>More filters</summary><div class="filters">' +
-    '<label class="field">Level<select id="f-level"><option value="">Any</option><option value="highschool"' + (f.level === "highschool" ? " selected" : "") + '>High school</option><option value="transfer"' + (f.level === "transfer" ? " selected" : "") + '>Transfer / JUCO</option></select></label>' +
+    '<details class="more-filters"' + (f.level || f.minElig || f.minHt || f.maxHt || f.minWt || f.maxWt || f.video || f.msg ? " open" : "") + '><summary>More filters</summary><div class="filters">' +
+    '<label class="field">Level<select id="f-level"><option value="">Any</option><option value="highschool"' + (f.level === "highschool" ? " selected" : "") + '>High school</option><option value="juco"' + (f.level === "juco" ? " selected" : "") + '>Junior college (JUCO)</option><option value="transfer"' + (f.level === "transfer" ? " selected" : "") + '>Transfer portal</option></select></label>' +
+    '<label class="field">Eligibility left<select id="f-elig"><option value="">Any</option><option value="1"' + (f.minElig === "1" ? " selected" : "") + '>1+ years</option><option value="2"' + (f.minElig === "2" ? " selected" : "") + '>2+ years</option><option value="3"' + (f.minElig === "3" ? " selected" : "") + '>3+ years</option></select></label>' +
     '<label class="field">Min height<select id="f-minht">' + htOpts(f.minHt) + '</select></label>' +
     '<label class="field">Max height<select id="f-maxht">' + htOpts(f.maxHt) + '</select></label>' +
     '<label class="field">Min weight (lbs)<input id="f-minwt" inputmode="numeric" value="' + esc(f.minWt) + '"></label>' +
@@ -1078,18 +1097,26 @@ function renderFind() {
   $("ff").addEventListener("submit", function (event) {
     event.preventDefault();
     S.filters = { sport: $("f-sport").value, year: $("f-year").value, pos: $("f-pos").value, state: $("f-state").value, status: $("f-status").value, minGpa: $("f-gpa").value, q: $("f-q").value,
-      level: $("f-level").value, minHt: $("f-minht").value, maxHt: $("f-maxht").value, minWt: $("f-minwt").value, maxWt: $("f-maxwt").value,
+      level: $("f-level").value, minElig: $("f-elig").value, minHt: $("f-minht").value, maxHt: $("f-maxht").value, minWt: $("f-minwt").value, maxWt: $("f-maxwt").value,
       video: $("f-video").checked ? "1" : "", msg: $("f-msg").checked ? "1" : "", sort: $("f-sort").value };
     runSearch(0);
   });
   runSearch(0);
 }
+function levelBadge(p) {
+  if (!p.level || p.level === "highschool") return "";
+  return ' <span class="rc-badge lv-' + p.level + '">' + (p.level === "juco" ? "JUCO" : "Transfer portal") + "</span>";
+}
+function classOrElig(p) {
+  if (!p.level || p.level === "highschool") return "Class of " + p.gradYear;
+  return p.eligLeft ? p.eligLeft + (p.eligLeft > 1 ? " yrs" : " yr") + " left" : "Class of " + p.gradYear;
+}
 function listHtml(players) {
   if (!players.length) return '<div class="card muted">No players match yet. Profiles appear here when players turn them on.</div>';
   return '<div class="plist">' + players.map(function (p) {
     var thumb = p.photo ? '<img class="pthumb" src="' + esc(p.photo) + '" alt="" loading="lazy" draggable="false">' : '<span class="pthumb empty" aria-hidden="true">' + esc(initials(p.name)) + "</span>";
-    return '<button class="pitem" type="button" data-id="' + esc(p.id) + '">' + thumb + '<span class="pmain"><b>' + esc(p.name) + (p.hasVideo ? ' <span class="rc-badge">&#9654; Video</span>' : "") + (p.stage ? ' <span class="rc-badge good">' + esc(STAGE_NAMES[p.stage] || p.stage) + "</span>" : p.onBoard ? ' <span class="rc-badge">On board</span>' : "") + "</b>" +
-      "<small>" + esc(SPORT_NAMES[p.sport]) + " · " + esc(p.position || "No position yet") + " · Class of " + esc(p.gradYear) + (p.height ? " · " + fmtHeight(p.height) : "") + (p.weight ? " " + p.weight + " lbs" : "") + "</small>" +
+    return '<button class="pitem" type="button" data-id="' + esc(p.id) + '">' + thumb + '<span class="pmain"><b>' + esc(p.name) + levelBadge(p) + (p.hasVideo ? ' <span class="rc-badge">&#9654; Video</span>' : "") + (p.stage ? ' <span class="rc-badge good">' + esc(STAGE_NAMES[p.stage] || p.stage) + "</span>" : p.onBoard ? ' <span class="rc-badge">On board</span>' : "") + "</b>" +
+      "<small>" + esc(SPORT_NAMES[p.sport]) + " · " + esc(p.position || "No position yet") + " · " + esc(classOrElig(p)) + (p.height ? " · " + fmtHeight(p.height) : "") + (p.weight ? " " + p.weight + " lbs" : "") + "</small>" +
       "<small>" + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + (p.gpa !== null ? " · GPA " + Number(p.gpa).toFixed(2) : "") + "</small></span>" +
       '<span class="right">' + (p.status !== "open" ? esc(p.status) + "<br>" : "") + (p.minor ? "Under 18<br>" : "") + "Profile " + p.complete + "%<br>Updated " + timeAgo(p.updated) + "</span></button>";
   }).join("") + "</div>";
