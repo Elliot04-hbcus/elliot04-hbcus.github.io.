@@ -1,4 +1,4 @@
-\<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -419,6 +419,7 @@ label.field small { font-weight: 400; color: var(--muted); }
     <form id="rs-form" novalidate hidden>
       <label class="field">Email<input id="rs-email" type="email" maxlength="120" autocomplete="email"></label>
       <label class="field">Password <small>(8 or more characters)</small><input id="rs-pass" type="password" maxlength="100" autocomplete="new-password"></label>
+      <label class="field">Confirm password<input id="rs-pass2" type="password" maxlength="100" autocomplete="new-password"></label>
       <label class="rc-check"><input id="rs-age" type="checkbox"><span>I am 13 or older and I agree to the <a href="rules.html">recruiting rules</a> and <a href="privacy.html">privacy page</a>.</span></label>
       <button class="btn btn-wide" type="submit">Create account</button>
       <p class="error" id="rs-err" role="alert"></p>
@@ -433,6 +434,7 @@ label.field small { font-weight: 400; color: var(--muted); }
       <p class="rc-ok" id="rr-info" role="status"></p>
       <label class="field">Emailed code or recovery code<input id="rr-code" maxlength="40" autocomplete="off"></label>
       <label class="field">New password<input id="rr-pass" type="password" maxlength="100" autocomplete="new-password"></label>
+      <label class="field">Confirm new password<input id="rr-pass2" type="password" maxlength="100" autocomplete="new-password"></label>
       <button class="btn btn-wide" type="submit">Reset password</button>
       <p class="error" id="rr-err" role="alert"></p>
       <p class="muted"><button class="linklike" id="rr-back" type="button">Back to log in</button></p>
@@ -1317,9 +1319,10 @@ $("rl-form").addEventListener("submit", async function (e) {
 $("rs-form").addEventListener("submit", async function (e) {
   e.preventDefault();
   $("rs-err").textContent = "";
+  if ($("rs-pass").value !== $("rs-pass2").value) { $("rs-err").textContent = "The two passwords don't match. Please type them again."; return; }
   var r = await api("/recruit/register", { email: $("rs-email").value, password: $("rs-pass").value, ageOk: $("rs-age").checked });
   if (!r.ok) { $("rs-err").textContent = r.data.error || "Could not create the account."; return; }
-  $("rs-pass").value = "";
+  $("rs-pass").value = ""; $("rs-pass2").value = "";
   showCode(r.data.recoveryCode);
 });
 $("rr-send").addEventListener("click", async function () {
@@ -1331,9 +1334,10 @@ $("rr-send").addEventListener("click", async function () {
 $("rr-form").addEventListener("submit", async function (e) {
   e.preventDefault();
   $("rr-err").textContent = "";
+  if ($("rr-pass").value !== $("rr-pass2").value) { $("rr-err").textContent = "The two passwords don't match. Please type them again."; return; }
   var r = await api("/recruit/recover", { email: $("rr-email").value, recoveryCode: $("rr-code").value, newPassword: $("rr-pass").value });
   if (!r.ok) { $("rr-err").textContent = r.data.error || "Could not reset the password."; return; }
-  $("rr-pass").value = ""; $("rr-code").value = "";
+  $("rr-pass").value = ""; $("rr-pass2").value = ""; $("rr-code").value = "";
   showCode(r.data.recoveryCode);
 });
 
