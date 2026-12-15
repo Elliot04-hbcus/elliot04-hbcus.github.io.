@@ -483,7 +483,7 @@ label.field small { font-weight: 400; color: var(--muted); }
         <div class="rc-form-grid">
           <label class="field">Date of birth<input id="p-dob" type="date" autocomplete="bday"></label>
           <label class="field">Level<select id="p-level"><option value="highschool">High school</option><option value="juco">Junior college (JUCO)</option><option value="transfer">Transfer portal</option></select></label>
-          <label class="field">Sport<select id="p-sport"><option value="football">Football</option><option value="mbb">Men's basketball</option><option value="wbb">Women's basketball</option></select></label>
+          <label class="field">Sport<select id="p-sport"><option value="mbb">Men's basketball</option><option value="wbb">Women's basketball</option><option value="football">Football</option></select></label>
           <label class="field">Class year<select id="p-year"></select></label>
         </div>
         <label class="field"><span id="p-school-lbl">Current high school</span><input id="p-school" maxlength="80"></label>
@@ -522,9 +522,9 @@ label.field small { font-weight: 400; color: var(--muted); }
         <label class="field">School<select id="c-team"></select></label>
         <label class="field">Job title<input id="c-title" maxlength="60" placeholder="Wide receivers coach"></label>
         <fieldset style="border:none;margin-bottom:0.9rem"><legend style="font-size:0.85rem;font-weight:700;margin-bottom:0.3rem">Sports you recruit for</legend>
-          <label class="check" style="margin-bottom:0.3rem"><input type="checkbox" class="c-sport" value="football"><span>Football</span></label>
           <label class="check" style="margin-bottom:0.3rem"><input type="checkbox" class="c-sport" value="mbb"><span>Men's basketball</span></label>
           <label class="check" style="margin-bottom:0.3rem"><input type="checkbox" class="c-sport" value="wbb"><span>Women's basketball</span></label>
+          <label class="check" style="margin-bottom:0.3rem"><input type="checkbox" class="c-sport" value="football"><span>Football</span></label>
         </fieldset>
         <label class="field">Link to your school's staff page<small> (the page that lists you)</small><input id="c-staff" type="url" placeholder="https://..."></label>
         <label class="field">Your school email<small> (ends in .edu, only reviewers see it)</small><input id="c-email" type="email" autocomplete="email"></label>
@@ -608,7 +608,7 @@ async function api(path, body) {
   }
 }
 
-var SPORT_NAMES = { football: "Football", mbb: "Men's basketball", wbb: "Women's basketball" };
+var SPORT_NAMES = { mbb: "Men's basketball", wbb: "Women's basketball", football: "Football" };
 var POSITIONS = {
   football: ["QB", "RB", "WR", "TE", "OL", "DL", "LB", "DB", "K", "P", "ATH"],
   mbb: ["PG", "SG", "SF", "PF", "C", "G", "F"],
