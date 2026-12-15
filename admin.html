@@ -407,7 +407,8 @@ function post(path, body) {
 }
 function load() {
   fetch("/fan/admin/overview").then(function (r) {
-    if (r.status === 401 || r.status === 403) throw new Error("Sign in at /staff with an account listed in ADMIN_USERS, then come back to this page.");
+    if (r.status === 401) { window.location.href = "/staff"; throw new Error("Taking you to the staff sign-in..."); }
+    if (r.status === 403) throw new Error("This account isn't listed in ADMIN_USERS. Sign in at /staff with your admin account.");
     if (!r.ok) throw new Error("Could not load the moderator data.");
     return r.json();
   }).then(function (d) {
@@ -581,6 +582,7 @@ dirLoad();
         "<tr><td>New-request alerts go to</td><td>" + (s.notifyTo ? esc(s.notifyTo) : "Nobody yet. Set ADMIN_NOTIFY on Render.") + "</td></tr>" +
         "<tr><td>Data folder</td><td>" + (s.customDataDir ? esc(s.dataDir) + " &#10003; (a persistent disk keeps it across redeploys)" : "App folder. On Render's free plan this is wiped on every redeploy. Add a disk and set DATA_DIR=/var/data.") + "</td></tr>" +
         "<tr><td>Data size</td><td>Fan Talk " + n(s.fanFileKB) + " KB, recruiting " + n(s.recruitFileKB) + " KB</td></tr>" +
+        "<tr><td>Admin PIN</td><td>" + (s.pinOn ? "&#10003; On. Visitors only see a PIN box at /admin." : "&#10007; Off. Add ADMIN_PIN on Render (6+ digits) so /admin is hidden behind a PIN.") + "</td></tr>" +
         "<tr><td>Running for</td><td>" + n(s.uptimeHours) + " hours since last restart</td></tr></tbody></table>";
     }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Sign in at /staff with an admin account.</p>"; });
   }
