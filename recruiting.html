@@ -388,8 +388,7 @@ label.field small { font-weight: 400; color: var(--muted); }
     <nav class="view-tabs">
       <a class="pill" href="/">Scores</a>
       <a class="pill" href="/#teams">Teams</a>
-      <a class="pill" href="/#standings">Standings</a>      <a class="pill" href="/fan-talk">Fan Talk</a>
-      <a class="pill active" href="/recruiting">Recruiting</a>
+      <a class="pill" href="/#standings">Standings</a>      <a class="pill active" href="/recruiting">Recruiting</a>
     </nav>
     <button id="theme-btn" class="theme-btn" aria-label="Change theme" title="Change theme">&#9680;</button>
   </div>
@@ -403,7 +402,7 @@ label.field small { font-weight: 400; color: var(--muted); }
   <!-- Not logged in -->
   <section class="card rc-narrow" id="v-login" hidden>
     <h1>Recruiting</h1>
-    <p>This area is only for <strong>verified players and college coaches</strong> from SWAC and MEAC schools. It has its own account, separate from Fan Talk, and every account is reviewed by hand before it can be used.</p>
+    <p>This area is only for <strong>verified players and college coaches</strong> from SWAC and MEAC schools. It has its own account, and every account is reviewed by hand before it can be used.</p>
     <div class="auth-tabs" role="tablist">
       <button class="auth-tab active" id="lt-login" type="button">Log in</button>
       <button class="auth-tab" id="lt-signup" type="button">Create account</button>
@@ -558,10 +557,6 @@ label.field small { font-weight: 400; color: var(--muted); }
   <a href="/#standings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
     <span>Standings</span>
-  </a>
-  <a href="/fan-talk">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
-    <span>Fan Talk</span>
   </a>
   <a class="active" href="/recruiting">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
@@ -1253,7 +1248,7 @@ function renderAccount() {
     '<label class="field">New password<input id="acc-pw-new" type="password" autocomplete="new-password"></label>' +
     '<button class="btn" type="submit">Change password</button><p class="rc-ok" id="acc-pw-ok" role="status"></p><p class="error" id="acc-pw-err" role="alert"></p></form></div>' +
     '<div class="rc-section"><button class="btn btn-plain" id="acc-out" type="button">Log out</button></div>' +
-    '<div class="rc-section"><h3>Delete my recruiting data</h3><p class="muted">Removes your account, request, profile, messages and board. This can\'t be undone. Your Fan Talk account, if you have one, is not touched.</p>' +
+    '<div class="rc-section"><h3>Delete my recruiting data</h3><p class="muted">Removes your account, request, profile, messages and board. This can\'t be undone.</p>' +
     '<button class="btn btn-dark" id="acc-del" type="button">Delete my recruiting data</button></div></div>';
   wireVerify(renderAccount);
   $("acc-out").addEventListener("click", doLogout);
