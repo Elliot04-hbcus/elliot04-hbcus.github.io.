@@ -327,24 +327,34 @@ label.field input {
   <p id="admin-error" class="error" role="alert"></p>
   <nav class="owner-tabs" id="owner-tabs" aria-label="Owner sections">
     <button type="button" data-ot="ov" class="active">Overview</button>
-    <button type="button" data-ot="fan">Fan Talk</button>
+    <button type="button" data-ot="find">Recruits</button>
     <button type="button" data-ot="rec">Recruiting <span class="dot" id="ot-badge" hidden></span></button>
     <button type="button" data-ot="site">Site &amp; backup</button>
   </nav>
   <section class="card" data-op="ov"><h2>Overview</h2><div id="ov-body"><p>Loading&hellip;</p></div></section>
   <section class="card" data-op="site"><h2>Site health</h2><div id="site-body"></div></section>
   <section class="card" data-op="site"><h2>Backups &amp; exports</h2>
-    <p class="muted">Download a copy of all Fan Talk and recruiting data (it includes password hashes and private details, so keep it somewhere safe and never put it on GitHub). Saved profile pictures are not in this file.</p>
+    <p class="muted">Download a copy of all recruiting data (it includes password hashes and private details, so keep it somewhere safe and never put it on GitHub). Saved profile pictures are not in this file.</p>
     <div class="btn-row"><a class="btn" href="/recruit/admin/backup" download>Download full backup</a>
-    <a class="btn btn-plain" href="/recruit/admin/emails.csv" download>Download Fan Talk emails (CSV)</a></div>
-    <p class="muted" style="margin-top:0.6rem">Only email people who agreed to hear from you. Confirmed emails are meant for sign-in and safety messages.</p></section>
-  <section class="card" data-op="fan"><h2>Members</h2>
-    <input id="mem-q" type="search" placeholder="Search by username or email" aria-label="Search members" style="width:100%;margin-bottom:0.6rem">
-    <div id="mem-body"></div></section>
-  <section class="card" data-op="fan"><h2>Reported messages</h2>
-    <p class="muted" style="margin-bottom:0.6rem">A message with 3 reports is hidden automatically. "Keep" clears the reports and shows it again.</p>
-    <div id="reported"></div></section>
-  <section class="card" data-op="fan" hidden><h2>Users</h2><div id="users"></div></section>
+    </div></section>
+  <section class="card" data-op="site"><h2>Reset the site</h2>
+    <p class="muted">Deletes <b>every</b> account, request, profile, picture, conversation and report. This cannot be undone. Download a backup first.</p>
+    <label class="field">Type <b>RESET</b> to confirm<input id="reset-text" autocomplete="off" style="max-width:14rem"></label>
+    <div class="btn-row"><button class="btn btn-danger" id="reset-go" type="button" disabled>Delete everything</button></div>
+    <p class="rc-ok" id="reset-ok" role="status"></p><p class="error" id="reset-err" role="alert"></p></section>
+  <section class="card" data-op="find"><h2>Recruits</h2>
+    <p class="muted">This is the same search a coach sees: every approved player who has turned their profile on, across all sports. Click a player to open their full record.</p>
+    <div class="btn-row" style="margin-bottom:0.6rem">
+      <input id="fd-q" type="search" placeholder="Name, school, city" aria-label="Search recruits" style="flex:1;min-width:10rem">
+      <select id="fd-sport" aria-label="Sport"><option value="">All sports</option><option value="football">Football</option><option value="mbb">Men's basketball</option><option value="wbb">Women's basketball</option></select>
+      <select id="fd-level" aria-label="Level"><option value="">Any level</option><option value="highschool">High school</option><option value="juco">Junior college</option><option value="transfer">Transfer</option></select>
+      <input id="fd-year" placeholder="Class year" inputmode="numeric" style="width:6.5rem" aria-label="Class year">
+      <input id="fd-state" placeholder="State" maxlength="2" style="width:4.5rem" aria-label="State">
+      <input id="fd-pos" placeholder="Position" style="width:6rem" aria-label="Position">
+      <input id="fd-gpa" placeholder="Min GPA" inputmode="decimal" style="width:6rem" aria-label="Minimum GPA">
+      <select id="fd-sort" aria-label="Sort"><option value="updated">Newest updates</option><option value="gpa">GPA</option><option value="height">Height</option><option value="weight">Weight</option><option value="year">Class year</option><option value="name">Name</option><option value="complete">Most complete</option></select>
+      <label><input type="checkbox" id="fd-video"> Has video</label></div>
+    <div id="fd-list"></div><div id="fd-more"></div></section>
   <section class="card" data-op="rec"><h2>Recruiting: access requests</h2>
     <p class="muted" style="margin-bottom:0.6rem">Approve only people you have checked. <b>Coaches:</b> open the staff page link and confirm the person is listed at that school, and that the email ends in the school's .edu domain. <b>Players:</b> contact the reference. For players under 18, contact the parent or guardian before approving. Never approve someone you couldn't verify. These details are private: don't share them.</p>
     <p id="r-error" class="error" role="alert"></p>
@@ -404,7 +414,7 @@ $("theme-btn").addEventListener("click", function () {
   applyTheme(next);
 });
 applyTheme(themeMode());
-fetch("/fan/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (d) {
+fetch("/api/config").then(function (r) { return r.ok ? r.json() : {}; }).then(function (d) {
   Array.prototype.forEach.call(document.querySelectorAll("[data-contact]"), function (el) { el.textContent = d.contact || "the site owner"; });
 }).catch(function () {});
 </script>
@@ -413,44 +423,6 @@ function post(path, body) {
   return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); });
 }
-function load() {
-  fetch("/fan/admin/overview").then(function (r) {
-    if (r.status === 401 || r.status === 403 || r.status === 404) { window.location.href = "/admin"; throw new Error("Please enter your PIN again."); }
-    if (!r.ok) throw new Error("Could not load the moderator data.");
-    return r.json();
-  }).then(function (d) {
-    $("admin-error").textContent = "";
-    $("reported").innerHTML = d.reported.length === 0 ? "<p>Nothing has been reported.</p>" :
-      '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>User</th><th>Message</th><th>Reports</th><th>Actions</th></tr></thead><tbody>' +
-      d.reported.map(function (m) {
-        return "<tr><td>" + esc(m.user) + "<br><small>" + esc(new Date(m.time).toLocaleString()) + "</small></td><td>" + esc(m.text) +
-          (m.hidden ? " <em>(hidden)</em>" : "") + "</td><td>" + m.reports + '</td><td><div class="btn-row">' +
-          '<button class="btn btn-plain" data-act="dismiss" data-id="' + m.id + '">Keep</button>' +
-          '<button class="btn btn-danger" data-act="delete" data-id="' + m.id + '">Delete</button>' +
-          '<button class="btn btn-danger" data-act="ban" data-user="' + esc(m.user) + '">Suspend user</button></div></td></tr>';
-      }).join("") + "</tbody></table></div>";
-    $("users").innerHTML = '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>User</th><th>Joined</th><th>Actions</th></tr></thead><tbody>' +
-      d.users.map(function (u) {
-        return "<tr><td>" + esc(u.username) + (u.banned ? " <em>(suspended)</em>" : "") + (u.admin ? " <em>(moderator)</em>" : "") + "</td><td>" +
-          esc(new Date(u.created).toLocaleDateString()) + '</td><td><div class="btn-row">' +
-          (u.banned ? '<button class="btn btn-plain" data-act="unban" data-user="' + esc(u.username) + '">Restore</button>'
-                    : '<button class="btn btn-danger" data-act="ban" data-user="' + esc(u.username) + '">Suspend</button>') +
-          '<button class="btn btn-plain" data-act="reset-password" data-user="' + esc(u.username) + '">Reset password</button></div></td></tr>';
-      }).join("") + "</tbody></table></div>";
-  }).catch(function (e) { $("admin-error").textContent = e.message; $("reported").innerHTML = ""; $("users").innerHTML = ""; });
-}
-document.addEventListener("click", function (event) {
-  var b = event.target.closest("[data-act]");
-  if (!b) return;
-  var act = b.getAttribute("data-act");
-  if ((act === "ban" || act === "delete") && !window.confirm("Are you sure?")) return;
-  post("/fan/admin/" + act, { id: b.getAttribute("data-id"), username: b.getAttribute("data-user") }).then(function (res) {
-    if (!res.ok) { $("admin-error").textContent = res.data.error || "That didn't work."; return; }
-    if (res.data.temporaryPassword) window.alert("Temporary password (tell the person privately; it is shown only once):\n\n" + res.data.temporaryPassword);
-    load();
-  });
-});
-load();
 </script>
 <script>
 function rpost(action, body) {
@@ -557,14 +529,14 @@ $("dir-tab-coaches").addEventListener("click", function () { dirTab = "coaches";
 $("dir-search").addEventListener("input", dirDraw);
 dirLoad();
 
-/* ---------- Owner portal tabs, overview, members ---------- */
+/* ---------- Owner portal tabs and overview ---------- */
 (function () {
   function showTab(t) {
     document.querySelectorAll("[data-ot]").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-ot") === t); });
-    document.querySelectorAll("[data-op]").forEach(function (s) { if (s.tagName === "SECTION" && s.querySelector("#users")) { s.hidden = true; return; } s.hidden = s.getAttribute("data-op") !== t; });
+    document.querySelectorAll("[data-op]").forEach(function (s) { s.hidden = s.getAttribute("data-op") !== t; });
     try { sessionStorage.setItem("ownerTab", t); } catch (e) {}
     if (t === "ov" || t === "site") ownerStats();
-    if (t === "fan") members();
+    if (t === "find") window.findRecruits && window.findRecruits(0);
   }
   document.getElementById("owner-tabs").addEventListener("click", function (e) {
     var b = e.target.closest("[data-ot]"); if (b) showTab(b.getAttribute("data-ot"));
@@ -573,52 +545,23 @@ dirLoad();
   function stat(label, v, alert) { return '<div class="stat' + (alert ? " alert" : "") + '"><b>' + n(v) + "</b><span>" + esc(label) + "</span></div>"; }
   function ownerStats() {
     fetch("/recruit/admin/stats").then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) {
-      var f = d.fan, r = d.recruiting, s = d.server;
+      var r = d.recruiting, s = d.server;
       var todo = [];
       if (r.pending) todo.push(r.pending + " recruiting request" + (r.pending === 1 ? "" : "s") + " waiting for approval");
       if (r.openReports) todo.push(r.openReports + " reported recruiting conversation" + (r.openReports === 1 ? "" : "s"));
-      if (f.reportedOpen) todo.push(f.reportedOpen + " reported Fan Talk message" + (f.reportedOpen === 1 ? "" : "s"));
       var badge = document.getElementById("ot-badge"); badge.hidden = !(r.pending + r.openReports); badge.textContent = r.pending + r.openReports;
       document.getElementById("ov-body").innerHTML =
         (todo.length ? '<div class="stat alert" style="margin-bottom:1rem"><b style="font-size:1rem">Needs you</b><ul style="margin:0.3rem 0 0 1rem">' + todo.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul></div>" : '<p class="rc-ok">&#10003; Nothing is waiting for you.</p>') +
-        "<h3>Fan Talk</h3><div class=\"stat-grid\">" + stat("Members", f.members) + stat("Joined today", f.newToday) + stat("Joined this week", f.newWeek) + stat("Confirmed emails", f.withEmail) + stat("Suspended", f.banned) + stat("Messages", f.messages) + "</div>" +
         "<h3>Recruiting</h3><div class=\"stat-grid\">" + stat("Accounts", r.accounts) + stat("Waiting approval", r.pending, r.pending) + stat("Approved players", r.players) + stat("Approved coaches", r.coaches) + stat("Coaches with school email confirmed", r.coachesVerified) + stat("Players under 18", r.minors) + stat("Conversations", r.conversations) + stat("Profile pictures", r.photos) + stat("Open reports", r.openReports, r.openReports) + stat("Suspended", r.suspended) + "</div>";
       document.getElementById("site-body").innerHTML =
         '<table class="admin-table"><tbody>' +
         "<tr><td>Email sending (Brevo)</td><td>" + (s.emailOn ? "&#10003; On" : "&#10007; Off. Sign-up emails and codes will not be sent.") + "</td></tr>" +
         "<tr><td>New-request alerts go to</td><td>" + (s.notifyTo ? esc(s.notifyTo) : "Nobody yet. Set ADMIN_NOTIFY on Render.") + "</td></tr>" +
         "<tr><td>Data folder</td><td>" + (s.customDataDir ? esc(s.dataDir) + " &#10003; (a persistent disk keeps it across redeploys)" : "App folder. On Render's free plan this is wiped on every redeploy. Add a disk and set DATA_DIR=/var/data.") + "</td></tr>" +
-        "<tr><td>Data size</td><td>Fan Talk " + n(s.fanFileKB) + " KB, recruiting " + n(s.recruitFileKB) + " KB</td></tr>" +
+        "<tr><td>Data size</td><td>" + n(s.recruitFileKB) + " KB</td></tr>" +
         "<tr><td>Running for</td><td>" + n(s.uptimeHours) + " hours since last restart</td></tr></tbody></table>";
     }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Enter your PIN again at /admin.</p>"; });
   }
-  var mt;
-  function members() {
-    var q = document.getElementById("mem-q").value;
-    fetch("/recruit/admin/members?q=" + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (d) {
-      document.getElementById("mem-body").innerHTML = '<p class="muted">' + n(d.total) + " found" + (d.total > 100 ? " (showing the newest 100, search to narrow)" : "") + "</p>" +
-        (d.members.length ? '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>Member</th><th>Email</th><th>Joined</th><th>Actions</th></tr></thead><tbody>' +
-        d.members.map(function (m) {
-          return "<tr><td>" + esc(m.username) + (m.admin ? " (admin)" : "") + (m.banned ? " <em>suspended</em>" : "") + "</td><td>" + (m.email ? esc(m.email) + (m.emailVerified ? "" : " (not confirmed)") : "<em>none</em>") + "</td><td>" + esc(new Date(m.created).toLocaleDateString()) + '</td><td><div class="btn-row">' +
-            (m.admin ? "" : (m.banned ? '<button class="btn btn-plain" data-mem="unban" data-u="' + esc(m.username) + '">Unsuspend</button>' : '<button class="btn btn-danger" data-mem="ban" data-u="' + esc(m.username) + '">Suspend</button>')) +
-            '<button class="btn btn-plain" data-mem="reset-password" data-u="' + esc(m.username) + '">Reset password</button></div></td></tr>';
-        }).join("") + "</tbody></table></div>" : "<p>No one matches.</p>");
-    });
-  }
-  document.getElementById("mem-q").addEventListener("input", function () { clearTimeout(mt); mt = setTimeout(members, 300); });
-  document.getElementById("mem-body").addEventListener("click", function (e) {
-    var b = e.target.closest("[data-mem]"); if (!b) return;
-    var act = b.getAttribute("data-mem"), u = b.getAttribute("data-u");
-    if (act === "ban" && !window.confirm("Suspend " + u + "?")) return;
-    if (act === "reset-password" && !window.confirm("Make a temporary password for " + u + "? They will be signed out.")) return;
-    fetch("/fan/admin/" + act, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: u }) })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (r) {
-        if (!r.ok) { alert(r.d.error || "That didn't work."); return; }
-        if (r.d.temporaryPassword) window.prompt("Temporary password for " + u + " (give it to them privately):", r.d.temporaryPassword);
-        members();
-      });
-  });
   var start = "ov"; try { start = sessionStorage.getItem("ownerTab") || "ov"; } catch (e) {}
   showTab(start);
 })();
@@ -692,6 +635,7 @@ dirLoad();
       $("pp-log").innerHTML = d.adminLog.length ? "<ul>" + d.adminLog.map(function (l) { return "<li><small>" + esc(fmt(l.time)) + "</small> &middot; " + esc(l.action) + ": " + esc(l.target) + "</li>"; }).join("") + "</ul>" : "<p>You haven't opened anyone yet.</p>";
     }).catch(function () {});
   }
+  window.openPerson = detail;
   $("pp-q").addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(people, 300); });
   $("pp-role").addEventListener("change", people);
   document.addEventListener("click", function (e) {
@@ -701,6 +645,54 @@ dirLoad();
   });
   document.querySelector('[data-ot="rec"]').addEventListener("click", function () { people(); feed(); });
   if ((function () { try { return sessionStorage.getItem("ownerTab"); } catch (e) { return ""; } })() === "rec") { people(); feed(); }
+})();
+
+/* ---------- Recruits (the coach view) and site reset ---------- */
+(function () {
+  var offset = 0;
+  function ht(i) { return i ? Math.floor(i / 12) + "'" + (i % 12) + '"' : ""; }
+  window.findRecruits = function (more) {
+    offset = more || 0;
+    var q = "?offset=" + offset + "&q=" + encodeURIComponent($("fd-q").value) + "&sport=" + $("fd-sport").value + "&level=" + $("fd-level").value +
+      "&year=" + encodeURIComponent($("fd-year").value.trim()) + "&state=" + encodeURIComponent($("fd-state").value.trim()) + "&pos=" + encodeURIComponent($("fd-pos").value.trim()) +
+      "&minGpa=" + encodeURIComponent($("fd-gpa").value.trim()) + "&sort=" + $("fd-sort").value + ($("fd-video").checked ? "&video=1" : "");
+    fetch("/recruit/admin/recruits" + q).then(function (r) { if (!r.ok) { if (r.status === 404) location.href = "/admin"; throw 0; } return r.json(); }).then(function (d) {
+      var rows = d.players.map(function (p) {
+        var ini = esc(String(p.name || "?").split(" ").map(function (w) { return w[0]; }).slice(0, 2).join(""));
+        var body = '<div class="pitem-row" data-find="' + esc(p.appId) + '" style="display:flex;gap:0.7rem;align-items:center;padding:0.6rem;border:1px solid var(--line,#444);border-radius:12px;margin-bottom:0.5rem;cursor:pointer">' +
+          '<div style="width:46px;height:46px;border-radius:50%;background:#333;overflow:hidden;display:grid;place-items:center;flex:none;font-weight:800">' + (p.hasPhoto ? '<img src="/recruit/admin/photo?id=' + encodeURIComponent(p.id) + '" alt="" style="width:100%;height:100%;object-fit:cover">' : ini) + "</div>" +
+          "<div style=\"min-width:0\"><b>" + esc(p.name) + "</b>" + (p.minor ? " (under 18)" : "") + (p.hasVideo ? " &middot; &#9654; Video" : "") + "<br><small>" + esc(p.position || "No position") + " &middot; Class of " + esc(p.gradYear) +
+          (p.height ? " &middot; " + ht(p.height) : "") + (p.weight ? " " + p.weight + " lbs" : "") + (p.gpa ? " &middot; GPA " + esc(p.gpa) : "") + " &middot; " + esc(p.hsSchool) + ", " + esc(p.city) + ", " + esc(p.state) + "</small></div></div>";
+        return body;
+      }).join("");
+      $("fd-list").innerHTML = (offset ? $("fd-list").innerHTML : "") + (offset === 0 && !d.players.length ? "<p>No players match.</p>" : rows);
+      if (offset === 0) $("fd-list").innerHTML = '<p class="muted">' + d.total + " found</p>" + rows + (d.players.length ? "" : "<p>No players match.</p>");
+      $("fd-more").innerHTML = d.offset + d.players.length < d.total ? '<button class="btn btn-plain" id="fd-more-btn" type="button">Show more</button>' : "";
+      var mb = $("fd-more-btn"); if (mb) mb.addEventListener("click", function () { window.findRecruits(d.offset + d.pageSize); });
+    }).catch(function () {});
+  };
+  var t;
+  ["fd-q", "fd-year", "fd-state", "fd-pos", "fd-gpa"].forEach(function (id) { $(id).addEventListener("input", function () { clearTimeout(t); t = setTimeout(function () { window.findRecruits(0); }, 350); }); });
+  ["fd-sport", "fd-level", "fd-sort", "fd-video"].forEach(function (id) { $(id).addEventListener("change", function () { window.findRecruits(0); }); });
+  // Open a player: jump to the Recruiting tab and show their full record
+  $("fd-list").addEventListener("click", function (e) {
+    var row = e.target.closest("[data-find]"); if (!row) return;
+    document.querySelector('[data-ot="rec"]').click();
+    if (window.openPerson) window.openPerson(row.getAttribute("data-find"));
+  });
+  var rt = $("reset-text");
+  rt.addEventListener("input", function () { $("reset-go").disabled = rt.value !== "RESET"; });
+  $("reset-go").addEventListener("click", function () {
+    $("reset-err").textContent = ""; $("reset-ok").textContent = "";
+    if (rt.value !== "RESET") return;
+    $("reset-go").disabled = true;
+    fetch("/recruit/admin/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: "RESET" }) })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (r) {
+        if (r.ok) { rt.value = ""; $("reset-ok").textContent = "Done. Every account and all data were deleted."; }
+        else { $("reset-err").textContent = r.d.error || "That didn't work."; }
+      }).catch(function () { $("reset-err").textContent = "Could not reach the site."; });
+  });
 })();
 </script>
 </body>
