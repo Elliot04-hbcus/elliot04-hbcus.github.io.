@@ -349,6 +349,14 @@ label.field input {
     <p class="muted" style="margin-bottom:0.6rem">Approve only people you have checked. <b>Coaches:</b> open the staff page link and confirm the person is listed at that school, and that the email ends in the school's .edu domain. <b>Players:</b> contact the reference. For players under 18, contact the parent or guardian before approving. Never approve someone you couldn't verify. These details are private: don't share them.</p>
     <p id="r-error" class="error" role="alert"></p>
     <div id="r-pending"></div></section>
+  <section class="card" data-op="rec"><h2>Recruiting: people &amp; activity</h2>
+    <p class="muted">Every player and coach. Open someone to see their full profile, request details, conversations, board and who viewed them. Opening a profile or conversation is recorded in the log below.</p>
+    <div class="btn-row" style="margin-bottom:0.6rem"><input id="pp-q" type="search" placeholder="Search name, email, school, team" aria-label="Search people" style="flex:1;min-width:12rem">
+      <select id="pp-role" aria-label="Role"><option value="">Everyone</option><option value="player">Players</option><option value="coach">Coaches</option></select></div>
+    <div id="pp-list"></div>
+    <div id="pp-detail" style="margin-top:1rem"></div>
+    <h3 style="margin-top:1.2rem">Recent activity</h3><div id="pp-feed"></div>
+    <h3 style="margin-top:1.2rem">Your admin log</h3><div id="pp-log"></div></section>
   <section class="card" data-op="rec"><h2>Recruiting: reported conversations</h2><div id="r-reports"></div></section>
   <section class="card" data-op="rec"><h2>Recruiting: all accounts</h2><div id="r-people"></div></section>
   <section class="card" data-op="rec"><h2>Recruiting: browse profiles</h2>
@@ -407,8 +415,7 @@ function post(path, body) {
 }
 function load() {
   fetch("/fan/admin/overview").then(function (r) {
-    if (r.status === 401) { window.location.href = "/staff"; throw new Error("Taking you to the staff sign-in..."); }
-    if (r.status === 403) throw new Error("This account isn't listed in ADMIN_USERS. Sign in at /staff with your admin account.");
+    if (r.status === 401 || r.status === 403 || r.status === 404) { window.location.href = "/admin"; throw new Error("Please enter your PIN again."); }
     if (!r.ok) throw new Error("Could not load the moderator data.");
     return r.json();
   }).then(function (d) {
@@ -488,7 +495,7 @@ function rload() {
       }).join("") + "</tbody></table></div>";
   }).catch(function () {
     $("r-pending").innerHTML = ""; $("r-reports").innerHTML = ""; $("r-people").innerHTML = "";
-    $("r-error").textContent = "Recruiting moderator data could not be loaded. Sign in at /staff with a moderator account.";
+    $("r-error").textContent = "Recruiting moderator data could not be loaded. Enter your PIN again at /admin.";
   });
 }
 document.addEventListener("click", function (event) {
@@ -538,7 +545,7 @@ function dirDraw() {
 }
 function dirLoad() {
   fetch("/recruit/admin/directory").then(function (r) { if (!r.ok) throw new Error(""); return r.json(); }).then(function (d) { dirData = d; dirDraw(); })
-    .catch(function () { $("dir-list").innerHTML = "<p>Could not load. Sign in at /staff with an admin account.</p>"; });
+    .catch(function () { $("dir-list").innerHTML = "<p>Could not load. Enter your PIN again at /admin.</p>"; });
 }
 $("dir-list").addEventListener("click", function (event) {
   var b = event.target.closest("[data-rmphoto]");
@@ -582,9 +589,8 @@ dirLoad();
         "<tr><td>New-request alerts go to</td><td>" + (s.notifyTo ? esc(s.notifyTo) : "Nobody yet. Set ADMIN_NOTIFY on Render.") + "</td></tr>" +
         "<tr><td>Data folder</td><td>" + (s.customDataDir ? esc(s.dataDir) + " &#10003; (a persistent disk keeps it across redeploys)" : "App folder. On Render's free plan this is wiped on every redeploy. Add a disk and set DATA_DIR=/var/data.") + "</td></tr>" +
         "<tr><td>Data size</td><td>Fan Talk " + n(s.fanFileKB) + " KB, recruiting " + n(s.recruitFileKB) + " KB</td></tr>" +
-        "<tr><td>Admin PIN</td><td>" + (s.pinOn ? "&#10003; On. Visitors only see a PIN box at /admin." : "&#10007; Off. Add ADMIN_PIN on Render (6+ digits) so /admin is hidden behind a PIN.") + "</td></tr>" +
         "<tr><td>Running for</td><td>" + n(s.uptimeHours) + " hours since last restart</td></tr></tbody></table>";
-    }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Sign in at /staff with an admin account.</p>"; });
+    }).catch(function () { document.getElementById("ov-body").innerHTML = "<p>Could not load. Enter your PIN again at /admin.</p>"; });
   }
   var mt;
   function members() {
@@ -615,6 +621,86 @@ dirLoad();
   });
   var start = "ov"; try { start = sessionStorage.getItem("ownerTab") || "ov"; } catch (e) {}
   showTab(start);
+})();
+
+/* ---------- People & activity ---------- */
+(function () {
+  function fmt(t) { return t ? new Date(t).toLocaleString() : "never"; }
+  function ago(t) {
+    if (!t) return "never";
+    var m = Math.round((Date.now() - t) / 60000);
+    if (m < 2) return "just now"; if (m < 90) return m + " min ago";
+    var h = Math.round(m / 60); if (h < 36) return h + " hr ago";
+    return Math.round(h / 24) + " days ago";
+  }
+  function get(u) { return fetch(u).then(function (r) { if (!r.ok) { if (r.status === 404) location.href = "/admin"; throw new Error("failed"); } return r.json(); }); }
+  var timer;
+  function people() {
+    get("/recruit/admin/people?q=" + encodeURIComponent($("pp-q").value) + "&role=" + encodeURIComponent($("pp-role").value)).then(function (d) {
+      $("pp-list").innerHTML = '<p class="muted">' + d.total + " found" + (d.total > 200 ? " (showing 200; search to narrow)" : "") + "</p>" + (d.people.length ?
+        '<div class="admin-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Role</th><th>Where</th><th>Status</th><th>Last on</th></tr></thead><tbody>' +
+        d.people.map(function (p) {
+          return '<tr data-person="' + esc(p.id) + '" style="cursor:pointer"><td><b>' + esc(p.name) + "</b>" + (p.minor ? " (under 18)" : "") + "<br><small>" + esc(p.email) + "</small></td><td>" +
+            esc(p.role) + (p.verified ? " &#10003;" : "") + "</td><td>" + esc(p.where) + "</td><td>" + esc(p.status) + "</td><td>" + esc(ago(p.lastSeen)) + "</td></tr>";
+        }).join("") + "</tbody></table></div>" : "<p>No one matches.</p>");
+    }).catch(function () {});
+  }
+  function kv(k, v) { return v === undefined || v === null || v === "" ? "" : "<tr><td>" + esc(k) + "</td><td>" + esc(v) + "</td></tr>"; }
+  function detail(id) {
+    var box = $("pp-detail"); box.innerHTML = "<p>Loading&hellip;</p>"; box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    get("/recruit/admin/person?id=" + encodeURIComponent(id)).then(function (d) {
+      var a = d.app, p = d.profile, g = a.guardian || {};
+      var h = "<h3>" + esc(a.fullName) + " <small>(" + esc(a.role) + ", " + esc(a.status) + ")</small></h3><table class=\"admin-table\"><tbody>" +
+        kv("Email", d.account.email) + kv("Joined", fmt(d.account.created)) + kv("Last on the site", fmt(d.account.lastSeen)) + (d.account.banned ? kv("Account", "Blocked") : "") +
+        kv("School / team", d.teamName) + kv("Title", a.title) + kv("School email", a.schoolEmail) + kv("Staff page", a.staffUrl) + kv("Sports", (a.sports || []).join(", ")) + kv("Coach school email confirmed", a.role === "coach" ? (a.schoolVerified ? "Yes" : "No") : "") +
+        kv("Born", a.birthYear) + kv("Under 18", a.role === "player" ? (a.minor ? "Yes" : "No") : "") + kv("Level", a.level) + kv("Sport", a.sport) + kv("Class of", a.gradYear) +
+        kv("High school", a.hsSchool) + kv("City", [a.city, a.state].filter(Boolean).join(", ")) + kv("Reference", a.refName ? a.refName + " (" + a.refContact + ")" : "") +
+        kv("Parent / guardian", g.name ? g.name + " (" + (g.relationship || "") + ") " + (g.email || "") + " " + (g.phone || "") : "") + kv("Review note", a.note) + "</tbody></table>";
+      if (p) {
+        h += "<h4>Profile</h4><table class=\"admin-table\"><tbody>" + kv("Position", [p.position, p.position2].filter(Boolean).join(" / ")) + kv("Height / weight", (p.height || "") + " / " + (p.weight || "")) +
+          kv("GPA", p.gpa) + kv("SAT / ACT", [p.sat, p.act].filter(Boolean).join(" / ")) + kv("Major", p.major) + kv("Club", p.club) + kv("Status", p.committedTo ? "Committed to " + p.committedTo : "") +
+          kv("Offers", (p.offers || []).join(", ")) + kv("Visible to coaches", p.active ? "Yes" : "No") + kv("Accepting messages", p.allowMessages ? "Yes" : "No") + kv("Picture", p.hasPhoto ? (p.showPhoto ? "Shown to coaches" : "Hidden from coaches") : "None") +
+          kv("Profile complete", p.complete + "%") + kv("Updated", fmt(p.updated)) + kv("Bio", p.bio) + "</tbody></table>";
+        if (p.hasPhoto) h += '<p><img src="/recruit/admin/photo?id=' + encodeURIComponent(p.profileId) + '" alt="" style="max-width:140px;border-radius:12px"></p>';
+        if ((p.highlights || []).length) h += "<p><b>Highlights:</b> " + p.highlights.map(function (x) { return '<a href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || x.url) + "</a>"; }).join(" &middot; ") + "</p>";
+        if ((p.stats || []).length) h += "<p><b>Stats:</b> " + esc(JSON.stringify(p.stats)) + "</p>";
+      }
+      if (d.viewedBy && d.viewedBy.length) h += "<h4>Schools that viewed this player</h4><p>" + d.viewedBy.map(function (v) { return esc(v.school) + " (" + esc(ago(v.time)) + ")"; }).join(", ") + "</p>";
+      if (d.board) h += "<h4>Recruiting board (" + d.board.length + ")</h4>" + (d.board.length ? "<ul>" + d.board.map(function (b) { return "<li>" + esc(b.name) + (b.stage ? " &middot; " + esc(b.stage) : "") + (b.note ? ' &mdash; <i>' + esc(b.note) + "</i>" : "") + "</li>"; }).join("") + "</ul>" : "<p>Empty.</p>");
+      h += "<h4>Conversations (" + d.threads.length + ")</h4>" + (d.threads.length ? '<table class="admin-table"><tbody>' + d.threads.map(function (t) {
+        return '<tr data-thread="' + esc(t.id) + '" style="cursor:pointer"><td>With <b>' + esc(t.with) + "</b>" + (t.blocked ? " <em>(closed)</em>" : "") + "</td><td>" + t.count + " messages</td><td>" + esc(ago(t.last)) + "</td></tr>";
+      }).join("") + "</tbody></table>" : "<p>None.</p>");
+      if (d.reports.length) h += "<h4>Reports</h4><ul>" + d.reports.map(function (r) { return "<li>" + esc(fmt(r.time)) + ": " + esc(r.reason) + (r.resolved ? " (handled)" : "") + "</li>"; }).join("") + "</ul>";
+      h += '<div id="pp-thread"></div>';
+      box.innerHTML = h;
+    }).catch(function () { box.innerHTML = "<p>Could not load.</p>"; });
+  }
+  function thread(id) {
+    var box = $("pp-thread"); box.innerHTML = "<p>Loading&hellip;</p>";
+    get("/recruit/admin/thread?id=" + encodeURIComponent(id)).then(function (d) {
+      box.innerHTML = "<h4>Conversation: " + esc(d.coach ? d.coach.name + " (" + d.coach.team + ")" : "?") + " and " + esc(d.player ? d.player.name : "?") + (d.player && d.player.minor ? " (under 18)" : "") + "</h4>" +
+        (d.messages.length ? d.messages.map(function (m) { return '<p style="margin:0.3rem 0"><small>' + esc(fmt(m.time)) + "</small><br><b>" + (m.from === "coach" ? "Coach" : "Player") + ":</b> " + esc(m.text) + "</p>"; }).join("") : "<p>No messages.</p>");
+      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }).catch(function () { box.innerHTML = "<p>Could not load.</p>"; });
+  }
+  function feed() {
+    get("/recruit/admin/activity").then(function (d) {
+      $("pp-feed").innerHTML = d.events.length ? "<ul>" + d.events.map(function (e) {
+        var link = e.kind === "message" || e.kind === "report" ? ' data-thread-open="' + esc(e.id) + '"' : (e.id ? ' data-person="' + esc(e.id) + '"' : "");
+        return "<li" + (link ? ' style="cursor:pointer"' + link : "") + "><small>" + esc(ago(e.time)) + "</small> &middot; " + esc(e.text) + "</li>";
+      }).join("") + "</ul>" : "<p>Nothing yet.</p>";
+      $("pp-log").innerHTML = d.adminLog.length ? "<ul>" + d.adminLog.map(function (l) { return "<li><small>" + esc(fmt(l.time)) + "</small> &middot; " + esc(l.action) + ": " + esc(l.target) + "</li>"; }).join("") + "</ul>" : "<p>You haven't opened anyone yet.</p>";
+    }).catch(function () {});
+  }
+  $("pp-q").addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(people, 300); });
+  $("pp-role").addEventListener("change", people);
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-thread]"); if (t) { thread(t.getAttribute("data-thread")); return; }
+    var o = e.target.closest("[data-thread-open]"); if (o) { if (!$("pp-thread")) { $("pp-detail").innerHTML = '<div id="pp-thread"></div>'; } thread(o.getAttribute("data-thread-open")); return; }
+    var p = e.target.closest("[data-person]"); if (p) detail(p.getAttribute("data-person"));
+  });
+  document.querySelector('[data-ot="rec"]').addEventListener("click", function () { people(); feed(); });
+  if ((function () { try { return sessionStorage.getItem("ownerTab"); } catch (e) { return ""; } })() === "rec") { people(); feed(); }
 })();
 </script>
 </body>
